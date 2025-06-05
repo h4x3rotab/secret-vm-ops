@@ -14,6 +14,7 @@ CONFIG_FILE=$CONFIG_DIR/secret-vm.json
 SECRET_FS_PERSISTENT=$(jq -r '.secret_fs_persistent' $CONFIG_FILE)
 SECRET_FS_MOUNT_POINT=/mnt/secure
 SECRET_FS_DEVICE=/dev/vda
+DOCKER_WD=$SECRET_FS_MOUNT_POINT/docker_wd
 
 CERT_DIR=$SECRET_FS_MOUNT_POINT/cert
 CERT_NAME=secret_vm
@@ -27,6 +28,8 @@ VM_UID=$(jq -r '.vm_uid' $CONFIG_FILE)
 PATH_ATTESTATION_TDX=$SECRET_FS_MOUNT_POINT/tdx_attestation.txt
 PATH_ATTESTATION_GPU_1=$SECRET_FS_MOUNT_POINT/gpu_attestation.txt
 PATH_ATTESTATION_GPU_2=$SECRET_FS_MOUNT_POINT/gpu_attestation_token.txt
+
+PATH_ATTESTATION_DOCKER=$DOCKER_WD/crypto/docker_attestation.txt
 
 KMS_SERVICE_ID=0
 
@@ -99,12 +102,35 @@ setup_docker() {
     mv tmp.json /etc/docker/daemon.json
 
     # create docker working directory
-    mkdir -p $SECRET_FS_MOUNT_POINT/docker_wd
-    cp $CONFIG_DIR/docker-compose.yaml $SECRET_FS_MOUNT_POINT/docker_wd
+    mkdir -p $DOCKER_WD
+    cp $CONFIG_DIR/docker-compose.yaml $DOCKER_WD
     
-    pushd .
-    cd $SECRET_FS_MOUNT_POINT/docker_wd
+    pushd $DOCKER_WD
 
+    mkdir -p crypto
+    pushd crypto
+    # generate docker keypair and add pubkey to attestation
+    if [ ! -e docker_private_key.der ]; then
+        openssl genpkey -algorithm ED25519 -out docker_private_key.der -outpubkey docker_public_key.der
+        local docker_public_key=$(openssl pkey -in docker_private_key.der -pubout -outform DER | tail -c 32 | hexdump -e '32/1 "%02x"')
+        if ! test_valid_hex_data "docker_public_key"; then
+            if [ -n "$error_message" ]; then
+                echo "Error: $error_message"
+            else
+                echo "Failed to extract docker public key"
+            fi
+            return 1
+        fi
+        local quote=$(attest-tool attest $docker_public_key)
+        if ! test_valid_hex_data "quote"; then
+            return 1
+        fi
+        echo $quote > $PATH_ATTESTATION_DOCKER
+    fi
+    popd
+
+    mkdir -p usr
+    pushd usr
     # Query KMS for encrypted environment variables
     local kms_env_json=$(kms-query get_env_by_image "$QUOTE" "$COLLATERAL")
     local encrypted=$(echo "$kms_env_json" | jq -r '.encrypted_secrets_plaintext // empty')
@@ -125,7 +151,10 @@ setup_docker() {
         rm -f .env
 
     fi
-    cp $CONFIG_DIR/docker-files.tar . && tar xvf ./docker-files.tar || true
+
+    cp $CONFIG_DIR/docker-files.tar . && tar xkvf ./docker-files.tar || true
+    popd
+
     popd
 
     systemctl start docker.socket
