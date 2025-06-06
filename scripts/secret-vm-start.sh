@@ -110,9 +110,9 @@ setup_docker() {
     mkdir -p crypto
     pushd crypto
     # generate docker keypair and add pubkey to attestation
-    if [ ! -e docker_private_key.der ]; then
-        openssl genpkey -algorithm ED25519 -out docker_private_key.der -outpubkey docker_public_key.der
-        local docker_public_key=$(openssl pkey -in docker_private_key.der -pubout -outform DER | tail -c 32 | hexdump -e '32/1 "%02x"')
+    if [ ! -e docker_private_key.pem ]; then
+        openssl genpkey -algorithm ED25519 -out docker_private_key.pem -outpubkey docker_public_key.pem
+        local docker_public_key=$(openssl pkey -in docker_private_key.pem -pubout -outform DER | tail -c 32 | hexdump -e '32/1 "%02x"')
         if ! test_valid_hex_data "docker_public_key"; then
             if [ -n "$error_message" ]; then
                 echo "Error: $error_message"
