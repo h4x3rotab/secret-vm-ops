@@ -29,6 +29,7 @@ PATH_ATTESTATION_TDX=$SECRET_FS_MOUNT_POINT/tdx_attestation.txt
 PATH_ATTESTATION_GPU_1=$SECRET_FS_MOUNT_POINT/gpu_attestation.txt
 PATH_ATTESTATION_GPU_2=$SECRET_FS_MOUNT_POINT/gpu_attestation_token.txt
 
+APP_KEYPAIR_ALGORITHM=$(jq -r '.app_keypair_algorithm // "ed25519"' $CONFIG_FILE)
 PATH_ATTESTATION_DOCKER=$DOCKER_WD/crypto/docker_attestation.txt
 
 KMS_SERVICE_ID=0
@@ -43,6 +44,7 @@ COLLATERAL=""
 #            INCLUDES
 # ================================
 
+source secret-vm-keygen.sh
 source secret-vm-generate-cert.sh
 source utils.sh
 
@@ -111,9 +113,10 @@ setup_docker() {
     pushd crypto
     # generate docker keypair and add pubkey to attestation
     if [ ! -e docker_private_key.pem ]; then
-        openssl genpkey -algorithm ED25519 -out docker_private_key.pem -outpubkey docker_public_key.pem
-        local docker_public_key=$(openssl pkey -in docker_private_key.pem -pubout -outform DER | tail -c 32 | hexdump -e '32/1 "%02x"')
-        if ! test_valid_hex_data "docker_public_key"; then
+        # DOCKER_PUBLIC_KEY_HEX will be set in generate_keypair function
+        DOCKER_PUBLIC_KEY_HEX=""
+        generate_keypair $APP_KEYPAIR_ALGORITHM docker_private_key.pem docker_public_key.pem
+        if ! test_valid_hex_data "DOCKER_PUBLIC_KEY_HEX"; then
             if [ -n "$error_message" ]; then
                 echo "Error: $error_message"
             else
@@ -121,7 +124,7 @@ setup_docker() {
             fi
             return 1
         fi
-        local quote=$(attest-tool attest $docker_public_key)
+        local quote=$(attest-tool attest $DOCKER_PUBLIC_KEY_HEX)
         if ! test_valid_hex_data "quote"; then
             return 1
         fi
