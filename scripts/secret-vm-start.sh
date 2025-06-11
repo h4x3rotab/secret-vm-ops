@@ -29,7 +29,7 @@ PATH_ATTESTATION_TDX=$SECRET_FS_MOUNT_POINT/tdx_attestation.txt
 PATH_ATTESTATION_GPU_1=$SECRET_FS_MOUNT_POINT/gpu_attestation.txt
 PATH_ATTESTATION_GPU_2=$SECRET_FS_MOUNT_POINT/gpu_attestation_token.txt
 
-APP_KEYPAIR_ALGORITHM=$(jq -r '.app_keypair_algorithm // "ed25519"' $CONFIG_FILE)
+APP_KEYPAIR_ALGORITHM=$(jq -r '.app_keypair_algorithm // "secp256k1"' $CONFIG_FILE)
 PATH_ATTESTATION_DOCKER=$DOCKER_WD/crypto/docker_attestation.txt
 
 KMS_SERVICE_ID=0
