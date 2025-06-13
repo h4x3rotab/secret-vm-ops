@@ -1,37 +1,51 @@
 #!/bin/bash
 
-generate_keypair() {
-    local algorithm_input="$1"
-    local private_key_file="$2"
-    local public_key_file="$3"
+SUPPORTED_ALGORITHMS=("ed25519" "secp256k1")
 
-    local algorithm_normalized=$(echo "$algorithm_input" | tr '[:upper:]' '[:lower:]')
+generate_keypairs() {
+    local private_key_file_prefix="$1"
+    local public_key_file_prefix="$2"
 
-    echo "Generating keypair for algorithm: $algorithm_normalized)..."
+    for algorithm in ${SUPPORTED_ALGORITHMS[@]}; do
+        echo "Generating keypair for algorithm: $algorithm..."
 
-    case "$algorithm_normalized" in
-        "ed25519")
-            openssl genpkey -algorithm ed25519 -out "$private_key_file"
-            openssl pkey -in "$private_key_file" -pubout -out "$public_key_file"
-            DOCKER_PUBLIC_KEY_HEX=$(openssl pkey -in "$private_key_file" -pubout -outform DER | tail -c 32 | hexdump -e '32/1 "%02x"')
-            ;;
-        "secp256k1")
-            openssl ecparam -name secp256k1 -genkey -noout -out "$private_key_file"
-            openssl ec -in "$private_key_file" -pubout -out "$public_key_file"
-            DOCKER_PUBLIC_KEY_HEX=$(openssl pkey -in "$private_key_file" -pubout -outform DER | tail -c 64 | hexdump -e '64/1 "%02x"')
-            ;;
-        *)
-            echo "Error: Unsupported keypair algorithm '$algorithm_input'."
-            echo "Supported algorithms are 'ed25519' and 'secp256k1'."
+        local private_key_file=${private_key_file_prefix}_${algorithm}.pem
+        local public_key_file=${public_key_file_prefix}_${algorithm}.pem
+
+        case "$algorithm" in
+            "ed25519")
+                openssl genpkey -algorithm ed25519 -out "$private_key_file"
+                openssl pkey -in "$private_key_file" -pubout -out "$public_key_file"
+                local docker_public_key_hex=$(openssl pkey -in "$private_key_file" -pubout -outform DER | tail -c 32 | hexdump -e '32/1 "%02x"')
+                ;;
+            "secp256k1")
+                openssl ecparam -name secp256k1 -genkey -noout -out "$private_key_file"
+                openssl ec -in "$private_key_file" -pubout -out "$public_key_file"
+                local docker_public_key_hex=$(openssl pkey -in "$private_key_file" -pubout -outform DER | tail -c 64 | hexdump -e '64/1 "%02x"')
+                ;;
+        esac
+
+        if [ -f "$private_key_file" ] && [ -f "$public_key_file" ]; then
+            echo "Successfully generated keypair for $algorithm"
+        else
+            echo "Error: Key files were not created as expected for $algorithm."
             return 1
-            ;;
-    esac
+        fi
 
-    if [ -f "$private_key_file" ] && [ -f "$public_key_file" ]; then
-        echo "Successfully generated keypair"
-        return 0
-    else
-        echo "Error: Key files were not created as expected."
-        return 1
-    fi
+        if ! test_valid_hex_data "docker_public_key_hex"; then
+            if [ -n "$error_message" ]; then
+                echo "Error: $error_message"
+            else
+                echo "Failed to extract docker public key"
+            fi
+            return 1
+        fi
+        local quote=$(attest-tool attest $docker_public_key_hex)
+        if ! test_valid_hex_data "quote"; then
+            return 1
+        fi
+        echo $quote > ${PATH_ATTESTATION_DOCKER_PREFIX}_${algorithm}.txt
+
+        echo "Generating keypair for algorithm: $algorithm: Done"
+    done
 }
