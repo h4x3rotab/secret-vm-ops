@@ -66,13 +66,13 @@ generate_cert() {
     # Create directory for certificates if it doesn't exist
     mkdir -p "${dest_dir}" || {
         echo "ERROR: Failed to create destination directory ${dest_dir}";
-        exit 1;
+        return 1;
     }
 
     # Create a temporary directory for processing files
     TEMP_DIR=$(mktemp -d) || {
         echo "ERROR: Failed to create temporary directory";
-        exit 1;
+        return 1;
     }
 
     echo "Requesting Let's Encrypt certificate for domain: ${domain}"
@@ -93,7 +93,7 @@ generate_cert() {
         --force-renewal; then
         echo "ERROR: Failed to obtain Let's Encrypt certificate"
         rm -rf "$TEMP_DIR"
-        exit 1
+        return 1
     fi
 
     chmod -R a+wr "/etc/letsencrypt"
@@ -105,32 +105,32 @@ generate_cert() {
     cp "${certbot_dir}/privkey.pem" "${dest_dir}/${prefix}_private.pem" || {
         echo "ERROR: Failed to copy private key file";
         rm -rf "$TEMP_DIR"
-        exit 1;
+        return 1;
     }
 
     cp "${certbot_dir}/cert.pem" "${dest_dir}/${prefix}_cert.pem" || {
         echo "ERROR: Failed to copy certificate file";
         rm -rf "$TEMP_DIR"
-        exit 1;
+        return 1;
     }
 
     cp "${certbot_dir}/chain.pem" "${dest_dir}/${prefix}_chain.pem" || {
         echo "ERROR: Failed to copy chain file";
         rm -rf "$TEMP_DIR"
-        exit 1;
+        return 1;
     }
 
     cp "${certbot_dir}/fullchain.pem" "${dest_dir}/${prefix}_fullchain.pem" || {
         echo "ERROR: Failed to copy fullchain file";
         rm -rf "$TEMP_DIR"
-        exit 1;
+        return 1;
     }
 
     # Extract public key from the certificate
     if ! openssl x509 -pubkey -noout -in "${certbot_dir}/cert.pem" > "${dest_dir}/${prefix}_public.pem"; then
         echo "ERROR: Failed to extract public key";
         rm -rf "$TEMP_DIR"
-        exit 1;
+        return 1;
     fi
 
     # Set appropriate permissions
