@@ -22,4 +22,8 @@ Usage:
 ```
 whereas `<quote>` should be hex-encoded DCAP quote
 
-The tool verifies the quote, and if everything is ok - fetches the appropriate collateral, and prints it as a hex-encoded blob
+The tool verifies the quote, and if everything is ok - fetches the appropriate collateral, and outputs a json object with the following fields:
+ * `status` - the verification result of the quote
+ * `version` - quote version
+ * `tee_type` - the type of the quote (SGX/TDX)
+ * For TDX quote - all the fields are printed (including `mr_td`, `mr_seam`, `mr_owner`, `rtmr`s, and `report_data`)
