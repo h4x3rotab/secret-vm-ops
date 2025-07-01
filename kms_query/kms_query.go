@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -260,7 +259,7 @@ func TryQueryContract(base, contractAddr string, query map[string]interface{}) (
 			return nil, fmt.Errorf("failed to unmarshal JSON payload: %w", err)
 		}
 		return result, nil
-	} else if msg, ok := respMap["message"].(string); ok { 
+	} else if msg, ok := respMap["message"].(string); ok {
 		// 8) fallback: check for "encrypted: ..." in message
 		if strings.Contains(msg, "encrypted: ") {
 			parts := strings.SplitN(strings.TrimPrefix(msg, "encrypted: "), ": ", 2)
@@ -342,7 +341,7 @@ func main() {
 			fmt.Println("Usage: get_secret_key service_id quoteHex collateralHex")
 			os.Exit(1)
 		}
-		id, _ := strconv.Atoi(args[0])
+		id := args[0]
 		q, _ := hex.DecodeString(args[1])
 		c, _ := hex.DecodeString(args[2])
 		query = map[string]interface{}{"get_secret_key": map[string]interface{}{"service_id": id, "quote": toInterfaceSlice(q), "collateral": toInterfaceSlice(c)}}
