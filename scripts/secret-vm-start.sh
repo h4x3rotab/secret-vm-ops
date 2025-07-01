@@ -3,6 +3,7 @@
 # ================================
 #         GLOBAL VARIABLES
 # ================================
+#
 
 if command -v nvidia-smi; then
     GPU_MODE=1
@@ -10,6 +11,8 @@ fi
 
 CONFIG_DIR=/mnt/config
 CONFIG_FILE=$CONFIG_DIR/secret-vm.json
+
+ZEROSSL_API_KEY=$(jq -r '.zerossl_api_key' $CONFIG_FILE)
 
 SECRET_FS_PERSISTENT=$(jq -r '.secret_fs_persistent' $CONFIG_FILE)
 SECRET_FS_MOUNT_POINT=/mnt/secure
@@ -20,7 +23,6 @@ CERT_DIR=$SECRET_FS_MOUNT_POINT/cert
 CERT_NAME=secret_vm
 CERT_PATH=$CERT_DIR/"$CERT_NAME"_cert.pem
 DOMAIN_NAME=$(jq -r '.domain_name' $CONFIG_FILE)
-DOMAIN_EMAIL=info@scrtlabs.com
 
 # Read the VM unique identifier from configuration
 VM_UID=$(jq -r '.vm_uid' $CONFIG_FILE)
@@ -333,7 +335,7 @@ setup_docker
 
 if [ ! -e $CERT_PATH ]; then
     echo "SSL certificate not ready yet. Attempting to generate..."
-    if ! generate_cert $CERT_NAME $CERT_DIR $DOMAIN_NAME $DOMAIN_EMAIL; then
+    if ! generate_cert $CERT_NAME $CERT_DIR $DOMAIN_NAME; then
         echo "Failed to generate certificate. Checking for fallback certificates..."
         case "$DOMAIN_NAME" in
             *".vm.scrtlabs.com")

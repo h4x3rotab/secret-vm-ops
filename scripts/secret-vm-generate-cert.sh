@@ -26,7 +26,6 @@
 #   dest_dir: String to provide a destination location where to copy the generated
 #           files to
 #   domain: Domain name for the certificate (default: secretvm.scrtlabs.com)
-#   email: Email address for Let's Encrypt notifications (default: secretvm@scrtlabs.com)
 #
 # Outputs:
 #   - {dest_dir}/{prefix}_private.pem: Private key file in PEM format
@@ -34,26 +33,16 @@
 #   - {dest_dir}/{prefix}_public.pem: Public key extracted from the certificate in PEM format
 #   - {dest_dir}/{prefix}_chain.pem: Certificate chain in PEM format
 #
+generate_cert_cleanup() {
+    killall httpd
+    popd
+    rm -rf $1
+}
+
 generate_cert() {
     local prefix="$1"
     local dest_dir="${2:-.}"  # Default to current directory if not specified
     local domain="${3:-secretvm.scrtlabs.com}"  # Domain name, with default
-    local email="${4:-secretvm@scrtlabs.com}"   # Email for Let's Encrypt notifications
-
-    local certbot='docker run --rm
-                       -v /etc/letsencrypt:/etc/letsencrypt
-                       -v /var/lib/letsencrypt:/var/lib/letsencrypt
-                       -p 80:80
-                       certbot/certbot'
-
-    # Ensure certbot and openssl are installed
-    #if ! command -v certbot &> /dev/null; then
-        #echo "ERROR: certbot not found. Installing certbot..."
-        #if ! apt-get update && apt-get install -y certbot; then
-            #echo "ERROR: Failed to install certbot. Please install it manually."
-            #exit 1
-        #fi
-    #fi
 
     if ! command -v openssl &> /dev/null; then
         echo "ERROR: openssl not found. Installing openssl..."
@@ -65,113 +54,132 @@ generate_cert() {
 
     # Create directory for certificates if it doesn't exist
     mkdir -p "${dest_dir}" || {
-        echo "ERROR: Failed to create destination directory ${dest_dir}";
-        return 1;
+        echo "ERROR: Failed to create destination directory ${dest_dir}"
+        exit 1
     }
 
     # Create a temporary directory for processing files
-    TEMP_DIR=$(mktemp -d) || {
-        echo "ERROR: Failed to create temporary directory";
-        return 1;
+    local temp_dir=$(mktemp -d) || {
+        echo "ERROR: Failed to create temporary directory"
+        return 1
     }
+    
+    pushd $temp_dir
 
-    echo "Requesting Let's Encrypt certificate for domain: ${domain}"
+    echo "Requesting ZeroSSL certificate for ${domain}"
 
-    STAGING_FLAG=""
-    if [ -n "$DEBUG" ]; then
-        STAGING_FLAG="--staging"
-    fi
-
-    # Request certificate using certbot in standalone mode
-    if ! $certbot certonly --standalone \
-        $STAGING_FLAG \
-        --non-interactive \
-        --agree-tos \
-        --email "${email}" \
-        --domain "${domain}" \
-        --cert-name "${prefix}" \
-        --force-renewal; then
-        echo "ERROR: Failed to obtain Let's Encrypt certificate"
-        rm -rf "$TEMP_DIR"
+    if ! openssl req \
+        -new \
+        -newkey ec \
+        -pkeyopt ec_paramgen_curve:prime256v1 \
+        -keyout ${prefix}_private.pem \
+        -out ${prefix}.csr \
+        -nodes \
+        -subj "/CN=$domain"; then
+        echo "ERROR: failed to generate private key and/or certificate request."
+        generate_cert_cleanup $temp_dir
         return 1
     fi
 
-    chmod -R a+wr "/etc/letsencrypt"
-    # Certbot directory where certificates are stored
-    local latest_dir=$(find /etc/letsencrypt/live/ -type d -name "${prefix}*" | sort -V | tail -1)
-    local certbot_dir="${latest_dir}"
-    chmod -R a+r ${latest_dir}
+    local cert_request_response=$(curl -X POST https://api.zerossl.com/certificates?access_key=$ZEROSSL_API_KEY \
+        --data-urlencode certificate_csr@${prefix}.csr \
+        -d certificate_domains=$domain)
+
+    local cert_id=$(echo $cert_request_response | jq -r '.id')
+    local challenge_path=$(echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".file_validation_url_http" | cut -d / -f 4-)
+    
+    mkdir -p ${challenge_path%/*}
+
+    echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".file_validation_content.[]" > $challenge_path
+
+    httpd .
+
+    local challenge_response=$(curl -X POST https://api.zerossl.com/certificates/$cert_id/challenges?access_key=$ZEROSSL_API_KEY \
+        -d validation_method=HTTP_CSR_HASH)
+    if [ $(echo $challenge_response | jq -r '.success') == "false" ]; then
+        echo "ERROR: $(echo $challenge_response | jq -r '.error.type')"
+        generate_cert_cleanup $temp_dir
+        return 1
+    fi
+
+    for i in $(seq 1 5); do
+        echo "Checking verification status... Retry #$i"
+        local status_response=$(curl https://api.zerossl.com/certificates/$cert_id/status?access_key=$ZEROSSL_API_KEY)
+        [ $(echo $status_response | jq -r '.validation_completed') == 1 ] && break
+        sleep 2
+    done
+
+    if [ $(echo $status_response | jq -r '.validation_completed') == 0 ]; then
+        echo "ERROR: Certificate validation failed"
+        generate_cert_cleanup $temp_dir
+        return 1
+    fi
+
+    for i in $(seq 1 60); do
+        echo "Checking certificates status... Retry #$i"
+        local certificates_response=$(curl https://api.zerossl.com/certificates/$cert_id/download/return?access_key=$ZEROSSL_API_KEY)
+        (echo $certificates_response | jq -e '."certificate.crt"' > /dev/null) && break
+        sleep 10
+    done
+
+    if ! (echo $certificates_response | jq -e '."certificate.crt"' > /dev/null); then
+        echo "ERROR: Certificate issuance failed"
+        generate_cert_cleanup $temp_dir
+        return 1
+    fi
+
+    echo $certificates_response | jq -r '."certificate.crt"' > ${prefix}_cert.pem
+    echo $certificates_response | jq -r '."ca_bundle.crt"' > ${prefix}_chain.pem
+    cat ${prefix}_cert.pem ${prefix}_chain.pem > ${prefix}_fullchain.pem
+
     # Copy and rename all files to the PEM format with correct naming
-    cp "${certbot_dir}/privkey.pem" "${dest_dir}/${prefix}_private.pem" || {
-        echo "ERROR: Failed to copy private key file";
-        rm -rf "$TEMP_DIR"
-        return 1;
+    cp "${temp_dir}/${prefix}_private.pem" "${dest_dir}" || {
+        echo "ERROR: Failed to copy private key file"
+        generate_cert_cleanup $temp_dir
+        return 1
     }
 
-    cp "${certbot_dir}/cert.pem" "${dest_dir}/${prefix}_cert.pem" || {
-        echo "ERROR: Failed to copy certificate file";
-        rm -rf "$TEMP_DIR"
-        return 1;
+    cp "${temp_dir}/${prefix}_cert.pem" "${dest_dir}" || {
+        echo "ERROR: Failed to copy certificate file"
+        generate_cert_cleanup $temp_dir
+        return 1
     }
 
-    cp "${certbot_dir}/chain.pem" "${dest_dir}/${prefix}_chain.pem" || {
-        echo "ERROR: Failed to copy chain file";
-        rm -rf "$TEMP_DIR"
-        return 1;
+    cp "${temp_dir}/${prefix}_chain.pem" "${dest_dir}" || {
+        echo "ERROR: Failed to copy chain file"
+        generate_cert_cleanup $temp_dir
+        return 1
     }
 
-    cp "${certbot_dir}/fullchain.pem" "${dest_dir}/${prefix}_fullchain.pem" || {
-        echo "ERROR: Failed to copy fullchain file";
-        rm -rf "$TEMP_DIR"
-        return 1;
+    cp "${temp_dir}/${prefix}_fullchain.pem" "${dest_dir}" || {
+        echo "ERROR: Failed to copy fullchain file"
+        generate_cert_cleanup $temp_dir
+        return 1
     }
 
     # Extract public key from the certificate
-    if ! openssl x509 -pubkey -noout -in "${certbot_dir}/cert.pem" > "${dest_dir}/${prefix}_public.pem"; then
-        echo "ERROR: Failed to extract public key";
-        rm -rf "$TEMP_DIR"
-        return 1;
+    if ! openssl x509 -pubkey -noout -in "${temp_dir}/${prefix}_cert.pem" > "${dest_dir}/${prefix}_public.pem"; then
+        echo "ERROR: Failed to extract public key"
+        generate_cert_cleanup $temp_dir
+        return 1
     fi
 
     # Set appropriate permissions
     chmod 644 "${dest_dir}/${prefix}_private.pem" || {
-        echo "WARNING: Failed to set permissions on private key file";
+        echo "WARNING: Failed to set permissions on private key file"
     }
 
     chmod 644 "${dest_dir}/${prefix}_cert.pem" "${dest_dir}/${prefix}_public.pem" \
              "${dest_dir}/${prefix}_chain.pem" "${dest_dir}/${prefix}_fullchain.pem" \
              "${dest_dir}/${prefix}_private.pem" || {
-        echo "WARNING: Failed to set permissions on certificate files";
+        echo "WARNING: Failed to set permissions on certificate files"
     }
 
     # Clean up
-    rm -rf "$TEMP_DIR"
+    generate_cert_cleanup $temp_dir
 
-    # Generate ascii art banner that says: success
-    if ! figlet -f slant "success" | lolcat; then
-        echo "WARNING: Failed to generate success banner"
-    fi
-
-    echo "Generated the following PEM files in ${dest_dir}:"
-    echo "- ${prefix}_private.pem (private key)"
-    echo "- ${prefix}_public.pem (public key)"
-    echo "- ${prefix}_cert.pem (certificate only)"
-    echo "- ${prefix}_chain.pem (certificate chain without leaf cert)"
-    echo "- ${prefix}_fullchain.pem (full certificate chain with leaf cert)"
-    echo ""
-    echo "Let's Encrypt certificate will be valid for 90 days"
-    echo "Auto-renewal is handled by the certbot timer service"
-
-    # Display certificate information
     echo "Certificate details:"
     openssl x509 -noout -text -in "${dest_dir}/${prefix}_cert.pem" | grep -E "Issuer:|Subject:|Not Before:|Not After:" || {
-        echo "WARNING: Failed to display certificate details";
+        echo "WARNING: Failed to display certificate details"
     }
-
-    # Display verification information
-    echo ""
-    echo "To verify the private key matches the certificate:"
-    echo "openssl pkey -in ${prefix}_private.pem -pubout -outform PEM | sha256sum"
-    echo "openssl x509 -in ${prefix}_cert.pem -pubkey -noout -outform PEM | sha256sum"
-    echo "The above commands should produce the same hash if the keys match."
 }
