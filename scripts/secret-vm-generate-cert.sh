@@ -34,7 +34,7 @@
 #   - {dest_dir}/{prefix}_chain.pem: Certificate chain in PEM format
 #
 generate_cert_cleanup() {
-    killall httpd
+    kill $(ps -ef | grep 'httpd \.' | cut -f 3 -d ' ')
     popd
     rm -rf $1
 }
@@ -93,12 +93,13 @@ generate_cert() {
     echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".file_validation_content.[]" > $challenge_path
 
     httpd .
+    httpd_pid=$(pidof httpd)
 
     local challenge_response=$(curl -X POST https://api.zerossl.com/certificates/$cert_id/challenges?access_key=$ZEROSSL_API_KEY \
         -d validation_method=HTTP_CSR_HASH)
     if [ $(echo $challenge_response | jq -r '.success') == "false" ]; then
         echo "ERROR: $(echo $challenge_response | jq -r '.error.type')"
-        generate_cert_cleanup $temp_dir
+        generate_cert_cleanup $temp_dir $httpd_pid
         return 1
     fi
 
@@ -111,7 +112,7 @@ generate_cert() {
 
     if [ $(echo $status_response | jq -r '.validation_completed') == 0 ]; then
         echo "ERROR: Certificate validation failed"
-        generate_cert_cleanup $temp_dir
+        generate_cert_cleanup $temp_dir $httpd_pid
         return 1
     fi
 
@@ -124,7 +125,7 @@ generate_cert() {
 
     if ! (echo $certificates_response | jq -e '."certificate.crt"' > /dev/null); then
         echo "ERROR: Certificate issuance failed"
-        generate_cert_cleanup $temp_dir
+        generate_cert_cleanup $temp_dir $httpd_pid
         return 1
     fi
 
@@ -135,32 +136,32 @@ generate_cert() {
     # Copy and rename all files to the PEM format with correct naming
     cp "${temp_dir}/${prefix}_private.pem" "${dest_dir}" || {
         echo "ERROR: Failed to copy private key file"
-        generate_cert_cleanup $temp_dir
+        generate_cert_cleanup $temp_dir $httpd_pid
         return 1
     }
 
     cp "${temp_dir}/${prefix}_cert.pem" "${dest_dir}" || {
         echo "ERROR: Failed to copy certificate file"
-        generate_cert_cleanup $temp_dir
+        generate_cert_cleanup $temp_dir $httpd_pid
         return 1
     }
 
     cp "${temp_dir}/${prefix}_chain.pem" "${dest_dir}" || {
         echo "ERROR: Failed to copy chain file"
-        generate_cert_cleanup $temp_dir
+        generate_cert_cleanup $temp_dir $httpd_pid
         return 1
     }
 
     cp "${temp_dir}/${prefix}_fullchain.pem" "${dest_dir}" || {
         echo "ERROR: Failed to copy fullchain file"
-        generate_cert_cleanup $temp_dir
+        generate_cert_cleanup $temp_dir $httpd_pid
         return 1
     }
 
     # Extract public key from the certificate
     if ! openssl x509 -pubkey -noout -in "${temp_dir}/${prefix}_cert.pem" > "${dest_dir}/${prefix}_public.pem"; then
         echo "ERROR: Failed to extract public key"
-        generate_cert_cleanup $temp_dir
+        generate_cert_cleanup $temp_dir $httpd_pid
         return 1
     fi
 
@@ -176,7 +177,7 @@ generate_cert() {
     }
 
     # Clean up
-    generate_cert_cleanup $temp_dir
+    generate_cert_cleanup $temp_dir $httpd_pid
 
     echo "Certificate details:"
     openssl x509 -noout -text -in "${dest_dir}/${prefix}_cert.pem" | grep -E "Issuer:|Subject:|Not Before:|Not After:" || {

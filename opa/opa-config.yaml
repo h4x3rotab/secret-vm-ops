@@ -1,0 +1,8 @@
+services:
+  authz:
+    url: http://localhost:49152
+
+bundles:
+  authz:
+    service: authz
+    resource: bundle.tar.gz

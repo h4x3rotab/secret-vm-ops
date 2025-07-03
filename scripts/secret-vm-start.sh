@@ -3,7 +3,6 @@
 # ================================
 #         GLOBAL VARIABLES
 # ================================
-#
 
 if command -v nvidia-smi; then
     GPU_MODE=1
@@ -95,6 +94,7 @@ setup_gpu() {
 
 setup_docker() {
     echo "Setting up Docker..."
+
     systemctl stop docker.socket
 
     # setup docker config
@@ -149,7 +149,17 @@ setup_docker() {
 
     popd
 
+    # start OPA server
+    mkdir -p /var/www/html
+    httpd -p 49152 -h /var/www/html/
+
     systemctl start docker.socket
+
+    docker plugin install --grant-all-permissions --alias opa-docker-authz ghcr.io/open-policy-agent/opa-docker-authz:v0.10 opa-args="-config-file /opa/config/opa-config.yaml"
+    jq ". + {\"authorization-plugins\": [\"opa-docker-authz\"]}" /etc/docker/daemon.json > tmp.json
+    mv tmp.json /etc/docker/daemon.json
+    kill -HUP $(pidof dockerd)
+
     echo "Setting up Docker: Done."
 }
 
