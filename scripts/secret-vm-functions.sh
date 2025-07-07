@@ -1,0 +1,378 @@
+#!/bin/bash
+
+source secret-vm-global-env.sh
+source secret-vm-keygen.sh
+source secret-vm-generate-cert.sh
+source utils.sh
+
+setup_env() {
+    echo "Setting up env..."
+    # get random 32 bytes
+    SEED=$(crypt-tool rand)
+    if ! test_valid_hex_data "SEED"; then
+        return 1
+    fi
+
+    # get attestation with this pubkey as report data
+    echo "Getting initial attestation..."
+
+    # Derive the initial public key from the seed
+    local pubkey=$(crypt-tool generate-key -s $SEED)
+    if ! test_valid_hex_data "pubkey"; then
+        return 1
+    fi
+
+    # Combine pubkey and VM_UID into report data
+    local report_data="${pubkey}${VM_UID}"
+
+    # Obtain TDX attestation using the combined report_data
+    QUOTE=$(attest-tool attest "$report_data")
+    if ! test_valid_hex_data "QUOTE"; then
+        return 1
+    fi
+
+    COLLATERAL=$(curl -s -X POST https://pccs.scrtlabs.com/dcap-tools/quote-parse -H "Content-Type: application/json" -d "{\"quote\": \"$QUOTE\"}" | jq -r '.collateral')
+    if ! test_valid_hex_data "COLLATERAL"; then
+        return 1
+    fi
+    echo "Setting up env: Done."
+}
+
+setup_gpu() {
+    echo "Setting up GPU..."
+    nvidia-smi conf-compute -srs 1
+    nvidia-ctk config --set nvidia-container-cli.no-cgroups --in-place
+    echo "Setting up GPU: Done"
+}
+
+setup_docker() {
+    echo "Setting up Docker..."
+
+    systemctl stop docker.socket
+
+    # setup docker config
+    mkdir -p /etc/docker
+    echo '{}' > /etc/docker/daemon.json
+    test -n "$GPU_MODE" && nvidia-ctk runtime configure --runtime=docker
+    jq ". + {\"data-root\": \"$SECRET_FS_MOUNT_POINT\"}" /etc/docker/daemon.json > tmp.json
+    mv tmp.json /etc/docker/daemon.json
+
+    # create docker working directory
+    mkdir -p $DOCKER_WD
+    cp $CONFIG_DIR/docker-compose.yaml $DOCKER_WD
+    
+    pushd $DOCKER_WD
+
+    mkdir -p crypto
+    pushd crypto
+    # generate docker keypair and add pubkey to attestation
+    if [ ! -e docker_private_key_ed25519.pem ]; then
+        if ! generate_keypairs docker_private_key docker_public_key; then
+            echo "Failed to generate docker keypairs"
+            return 1
+        fi
+    fi
+    popd
+
+    mkdir -p usr
+    pushd usr
+    # Query KMS for encrypted environment variables
+    local kms_env_json=$(kms-query get_env_by_image "$QUOTE" "$COLLATERAL")
+    local encrypted=$(echo "$kms_env_json" | jq -r '.encrypted_secrets_plaintext // empty')
+    local pubkey=$(echo "$kms_env_json"  | jq -r '.encryption_pub_key       // empty')
+
+    # Attempt to decrypt and write to .env
+    if test_valid_hex_data "encrypted" && test_valid_hex_data "pubkey"; then
+        local hex_payload=$(crypt-tool decrypt -s "$SEED" -d "$encrypted" -p "$pubkey")
+        if test_valid_hex_data "hex_payload"; then
+            # Convert hex string to binary data
+            local escaped=$(echo "$hex_payload" | sed 's/../\\x&/g')
+            printf '%b' "$escaped" > .env
+        else
+            echo "Failed to decrypt environment variables"
+        fi
+    else
+        echo "No environment variables provided"
+        rm -f .env
+
+    fi
+
+    cp $CONFIG_DIR/docker-files.tar . && tar xkvf ./docker-files.tar || true
+    popd
+
+    popd
+
+    # start OPA server
+    mkdir -p /var/www/html
+    httpd -p 49152 -h /var/www/html/
+
+    systemctl start docker.socket
+
+    docker plugin install --grant-all-permissions --alias opa-docker-authz ghcr.io/open-policy-agent/opa-docker-authz:v0.10 opa-args="-config-file /opa/config/opa-config.yaml"
+    jq ". + {\"authorization-plugins\": [\"opa-docker-authz\"]}" /etc/docker/daemon.json > tmp.json
+    mv tmp.json /etc/docker/daemon.json
+    kill -HUP $(pidof dockerd)
+
+    echo "Setting up Docker: Done."
+}
+
+setup_secret_fs() {
+    echo "Setting up encrypted filesystem..."
+    if [ "$SECRET_FS_PERSISTENT" == false ]; then
+        local password=$(crypt-tool rand)
+        if ! test_valid_hex_data "password"; then
+            return 1
+        fi
+    else
+        if get_master_secret; then
+            local password=$MASTER_SECRET
+            echo "$MASTER_SECRET" > $SECRET_FS_MOUNT_POINT/master_secret.txt
+        else
+            echo "Couldn't get master secret: $G_ERROR"
+            exit 1
+        fi
+    fi
+
+    mount_secret_fs $password $SECRET_FS_DEVICE
+    safe_remove_outdated
+    attest-tool report > $SECRET_FS_MOUNT_POINT/self_report.txt
+    echo "Setting up encrypted filesystem: Done."
+}
+
+safe_remove_outdated() {
+    rm -f $PATH_ATTESTATION_GPU_1
+    rm -f $PATH_ATTESTATION_GPU_2
+    rm -f $PATH_ATTESTATION_TDX
+}
+
+# Get the master secret from kms contract, based on our attestation
+get_master_secret() {
+    echo "Getting master key..."
+
+    # Read optional service ID from configuration
+    local configured_service_id
+    configured_service_id=$(jq -r '.service_id // empty' "$CONFIG_FILE")
+
+    local kms_res
+    if [ -n "$configured_service_id" ] && [ "$configured_service_id" != "null" ]; then
+        # If service_id is defined, fetch the secret for that service
+        echo "Using service_id=$configured_service_id to fetch master secret"
+        kms_res=$(kms-query get_secret_key "$configured_service_id" "$QUOTE" "$COLLATERAL")
+    else
+        # Otherwise, use image-based attestation to retrieve secret
+        echo "No service_id in config; fetching master secret by image attestation"
+        kms_res=$(kms-query get_secret_key_by_image "$QUOTE" "$COLLATERAL")
+    fi
+
+    # Attempt to extract error message from the KMS response
+    local error_message
+    error_message=$(echo "$kms_res" | jq -r '.message // empty')
+    
+    # Extract the encrypted secret
+    local encrypted_secret
+    encrypted_secret=$(echo "$kms_res" | jq -r '.encrypted_secret_key // empty')
+    if ! test_valid_hex_data "encrypted_secret"; then
+        # If we have a KMS-provided error message, show it
+        if [ -n "$error_message" ]; then
+            echo "KMS error: $error_message"
+        else
+            echo "Failed to retrieve encrypted_secret from KMS response"
+        fi
+        return 1
+    fi
+
+    # Extract the encryption public key
+    local encryption_pubkey
+    encryption_pubkey=$(echo "$kms_res" | jq -r '.encryption_pub_key // empty')
+    if ! test_valid_hex_data "encryption_pubkey"; then
+        if [ -n "$error_message" ]; then
+            echo "KMS error: $error_message"
+        else
+            echo "Failed to retrieve encryption_pubkey from KMS response"
+        fi
+        return 1
+    fi
+
+    # Decrypt the master secret using our seed and the returned public key
+    MASTER_SECRET=$(crypt-tool decrypt \
+        -s "$SEED" \
+        -d "$encrypted_secret" \
+        -p "$encryption_pubkey")
+    if ! test_valid_hex_data "MASTER_SECRET"; then
+        echo "Decryption of master secret failed"
+        return 1
+    fi
+
+    echo "Getting master key: Done."
+    return 0
+}
+
+
+mount_secret_fs() {
+    local fs_passwd="$1"
+    local fs_container_path="$2"
+
+    echo "Opening existing encrypted file system..."
+    if ! (echo -n $fs_passwd | cryptsetup luksOpen $fs_container_path encrypted_volume); then
+        echo "Creating encrypted file system..."
+        echo -n $fs_passwd | cryptsetup luksFormat --pbkdf pbkdf2 $fs_container_path
+        echo -n $fs_passwd | cryptsetup luksOpen $fs_container_path encrypted_volume
+        mkfs.ext4 /dev/mapper/encrypted_volume
+    fi
+
+    echo "Mounting encrypted file system..."
+    mkdir -p $SECRET_FS_MOUNT_POINT
+    mount /dev/mapper/encrypted_volume $SECRET_FS_MOUNT_POINT
+}
+
+generate_attestation() {
+    local ssl_cert_path="$1"
+
+    echo "Fetching fingerptint from SSL certificate..."
+    local ssl_fingerprint=$(openssl x509 -in $ssl_cert_path -noout -fingerprint -sha256 | awk -F= '{gsub(":", "", $2); print $2}')
+
+    if ! test_valid_hex_data "ssl_fingerprint"; then
+        return 1
+    fi
+
+    safe_remove_outdated
+
+    echo "SSL certificate fingerprint: $ssl_fingerprint"
+    local report_data="${ssl_fingerprint}"
+
+    if [ -n "$GPU_MODE" ]; then
+        # get random 32 bytes
+        local gpu_nonce=$(crypt-tool rand)
+        if ! test_valid_hex_data "gpu_nonce"; then
+            return 1
+        fi
+
+        gpu-attest secret-vm $gpu_nonce $PATH_ATTESTATION_GPU_1 $PATH_ATTESTATION_GPU_2
+        if [ ! -e $PATH_ATTESTATION_GPU_1 ] || [ ! -e $PATH_ATTESTATION_GPU_2 ]; then
+            echo "GPU attestation not created"
+            return 1
+        fi
+        echo "GPU attestation nonce: $gpu_nonce"
+        report_data="${report_data}${gpu_nonce}"
+    fi
+
+    if [ ${#report_data} -gt 128 ]; then
+        G_ERROR=$(echo "reportdata length: ${#report_data}")
+        return 1
+    fi
+
+    local quote=$(attest-tool attest $report_data)
+    if ! test_valid_hex_data "quote"; then
+        return 1
+    fi
+
+    echo $quote > $PATH_ATTESTATION_TDX
+    echo "TDX attestation done"
+
+    return 0
+}
+
+setup_crond() {
+    mkdir -p /crontabs
+    touch /crontabs/root
+    crond
+}
+
+schedule_certs_renewal() {
+    local cron_job="0 0 * * * renew-certificates.sh"
+    local temp_crontab=$(mktemp)
+
+    crontab -l > "$temp_crontab"
+    echo "$cron_job" >> "$temp_crontab"
+    crontab "$temp_crontab"
+
+    rm "$temp_crontab"
+}
+
+finalize() {
+    echo "Finalizing..."
+
+    renew-certificates.sh
+    echo "Scheduling certs renewal..."
+    schedule_certs_renewal
+    echo "Scheduling certs renewal: Done"
+
+    generate_attestation $1
+
+    echo "Switching REST server to HTTPS..."
+    # make secret-vm-attest-rest run https
+    mkdir -p /run/systemd/system/secret-vm-attest-rest.service.d/
+    cat <<EOF > /run/systemd/system/secret-vm-attest-rest.service.d/env.conf
+[Service]
+Environment="SECRETVM_SECURE=true"
+EOF
+    systemctl daemon-reload
+    systemctl restart secret-vm-attest-rest
+    echo "Switching REST server to HTTPS: Done."
+    
+    echo "Finalizing: Done."
+
+    return 0
+}
+
+rollback() {
+    echo "Rollback to old certificates..."
+    cd $CERT_DIR
+    mv old/* .
+    rm -rf old
+    echo "Rollback to old certificates: Done"
+}
+
+renew_certificates() {
+    echo "Renewing certificates..."
+    cd $CERT_DIR
+    mkdir -p old
+    mv secret_vm_* old/
+    if ! generate_cert $CERT_NAME $CERT_DIR $DOMAIN_NAME; then
+        echo "Failed to generate certificate. Checking for fallback certificates..."
+        case "$DOMAIN_NAME" in
+            *".vm.scrtlabs.com")
+                domain=vm.scrtlabs.com
+                ;;
+            *".vm.secretvm.com")
+                domain=vm.secretvm.com
+                ;;
+            *)
+                echo "No fallback certificates available for $DOMAIN_NAME"
+                rollback
+                exit 1
+                ;;
+        esac
+        if [ ! -e $CONFIG_DIR/fallback_certs/$domain ]; then
+            echo "No such directory: config/$domain"
+            rollback
+            exit 1
+        fi
+        cp $CONFIG_DIR/fallback_certs/$domain/cert.pem ${CERT_DIR}/${CERT_NAME}_cert.pem || {
+            echo "ERROR: Failed to copy certificate file";
+            rollback
+            exit 1
+        }
+        cp $CONFIG_DIR/fallback_certs/$domain/chain.pem ${CERT_DIR}/${CERT_NAME}_chain.pem || {
+            echo "ERROR: Failed to copy chain file";
+            rollback
+            exit 1
+        }
+        cp $CONFIG_DIR/fallback_certs/$domain/fullchain.pem ${CERT_DIR}/${CERT_NAME}_fullchain.pem || {
+            echo "ERROR: Failed to copy fullchain file";
+            rollback
+            exit 1
+        }
+        cp $CONFIG_DIR/fallback_certs/$domain/privkey.pem ${CERT_DIR}/${CERT_NAME}_private.pem || {
+            echo "ERROR: Failed to copy private key file";
+            rollback
+            exit 1
+        }
+        echo "Using fallback certificate for $domain"
+    fi
+
+    rm -rf $CERT_DIR/old
+
+    generate_attestation $CERT_PATH
+    echo "Renewing certificates: Done"
+}

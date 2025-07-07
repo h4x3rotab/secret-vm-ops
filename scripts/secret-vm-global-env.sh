@@ -1,0 +1,40 @@
+#!/bin/bash
+
+if command -v nvidia-smi; then
+    GPU_MODE=1
+fi
+
+CONFIG_DIR=/mnt/config
+CONFIG_FILE=$CONFIG_DIR/secret-vm.json
+
+ZEROSSL_API_KEY=$(jq -r '.zerossl_api_key' $CONFIG_FILE)
+
+POWERDNS_API_KEY=$(jq -r '.powerdns_api_key' $CONFIG_FILE)
+POWERDNS_CREDENTIALS=$(jq -r '.powerdns_credentials' $CONFIG_FILE)
+
+SECRET_FS_PERSISTENT=$(jq -r '.secret_fs_persistent' $CONFIG_FILE)
+SECRET_FS_MOUNT_POINT=/mnt/secure
+SECRET_FS_DEVICE=/dev/vda
+DOCKER_WD=$SECRET_FS_MOUNT_POINT/docker_wd
+
+CERT_DIR=$SECRET_FS_MOUNT_POINT/cert
+CERT_NAME=secret_vm
+CERT_PATH=$CERT_DIR/"$CERT_NAME"_cert.pem
+DOMAIN_NAME=$(jq -r '.domain_name' $CONFIG_FILE)
+
+# Read the VM unique identifier from configuration
+VM_UID=$(jq -r '.vm_uid' $CONFIG_FILE)
+
+PATH_ATTESTATION_TDX=$SECRET_FS_MOUNT_POINT/tdx_attestation.txt
+PATH_ATTESTATION_GPU_1=$SECRET_FS_MOUNT_POINT/gpu_attestation.txt
+PATH_ATTESTATION_GPU_2=$SECRET_FS_MOUNT_POINT/gpu_attestation_token.txt
+
+PATH_ATTESTATION_DOCKER_PREFIX=$DOCKER_WD/crypto/docker_attestation
+
+KMS_SERVICE_ID=0
+
+# the following variables will be set up during setup_env function call
+G_ERROR=""
+SEED=""
+QUOTE=""
+COLLATERAL=""

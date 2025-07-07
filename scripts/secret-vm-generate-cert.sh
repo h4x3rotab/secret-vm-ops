@@ -34,8 +34,8 @@
 #   - {dest_dir}/{prefix}_chain.pem: Certificate chain in PEM format
 #
 generate_cert_cleanup() {
-    [ "$2" && "$3" ] && \
-        curl -X PATCH "https://powerdns.vm.$2/api/v1/servers/localhost/zones/vm.$2" \
+    [ "$2" -a "$3" ] && \
+        curl -s -X PATCH "https://powerdns.vm.$2/api/v1/servers/localhost/zones/vm.$2" \
             --header "X-API-Key: $POWERDNS_API_KEY" \
             --header "Authorization: Basic $POWERDNS_CREDENTIALS" \
             --header "Content-Type: application/json" \
@@ -77,7 +77,7 @@ generate_cert() {
         return 1
     }
     
-    pushd $temp_dir
+    pushd $temp_dir > /dev/null
 
     echo "Requesting ZeroSSL certificate for ${domain}"
 
@@ -94,7 +94,7 @@ generate_cert() {
         return 1
     fi
 
-    local cert_request_response=$(curl -X POST https://api.zerossl.com/certificates?access_key=$ZEROSSL_API_KEY \
+    local cert_request_response=$(curl -s -X POST https://api.zerossl.com/certificates?access_key=$ZEROSSL_API_KEY \
         --data-urlencode certificate_csr@${prefix}.csr \
         -d certificate_domains=$domain)
 
@@ -103,7 +103,7 @@ generate_cert() {
     local challenge_p2=$(echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".cname_validation_p2")
     local sld=$(echo $domain | rev | cut -d '.' -f 1,2 | rev)
 
-    curl -X PATCH "https://powerdns.vm.$sld/api/v1/servers/localhost/zones/vm.$sld" \
+    curl -s -X PATCH "https://powerdns.vm.$sld/api/v1/servers/localhost/zones/vm.$sld" \
         --header "X-API-Key: $POWERDNS_API_KEY" \
         --header "Authorization: Basic $POWERDNS_CREDENTIALS" \
         --header "Content-Type: application/json" \
@@ -124,11 +124,11 @@ generate_cert() {
           ]
         }"
     
-    curl -X POST https://api.zerossl.com/certificates/$cert_id/challenges?access_key=$ZEROSSL_API_KEY -d validation_method=CNAME_CSR_HASH
+    curl -s -X POST https://api.zerossl.com/certificates/$cert_id/challenges?access_key=$ZEROSSL_API_KEY -d validation_method=CNAME_CSR_HASH > /dev/null
 
     for i in $(seq 1 5); do
         echo "Checking verification status... Retry #$i"
-        local status_response=$(curl https://api.zerossl.com/certificates/$cert_id/status?access_key=$ZEROSSL_API_KEY)
+        local status_response=$(curl -s https://api.zerossl.com/certificates/$cert_id/status?access_key=$ZEROSSL_API_KEY)
         [ $(echo $status_response | jq -r '.validation_completed') == 1 ] && break
         sleep 2
     done
@@ -141,7 +141,7 @@ generate_cert() {
 
     for i in $(seq 1 60); do
         echo "Checking certificates status... Retry #$i"
-        local certificates_response=$(curl https://api.zerossl.com/certificates/$cert_id/download/return?access_key=$ZEROSSL_API_KEY)
+        local certificates_response=$(curl -s https://api.zerossl.com/certificates/$cert_id/download/return?access_key=$ZEROSSL_API_KEY)
         (echo $certificates_response | jq -e '."certificate.crt"' > /dev/null) && break
         sleep 10
     done
