@@ -34,7 +34,20 @@
 #   - {dest_dir}/{prefix}_chain.pem: Certificate chain in PEM format
 #
 generate_cert_cleanup() {
-    kill $(ps -ef | grep 'httpd \.' | cut -f 3 -d ' ')
+    [ "$2" && "$3" ] && \
+        curl -X PATCH "https://powerdns.vm.$2/api/v1/servers/localhost/zones/vm.$2" \
+            --header "X-API-Key: $POWERDNS_API_KEY" \
+            --header "Authorization: Basic $POWERDNS_CREDENTIALS" \
+            --header "Content-Type: application/json" \
+            --data-raw "{
+              \"rrsets\": [
+                {
+                  \"name\": \"$3.\",
+                  \"type\": \"CNAME\",
+                  \"changetype\": \"DELETE\"
+                }
+              ]
+            }"
     popd
     rm -rf $1
 }
@@ -86,22 +99,32 @@ generate_cert() {
         -d certificate_domains=$domain)
 
     local cert_id=$(echo $cert_request_response | jq -r '.id')
-    local challenge_path=$(echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".file_validation_url_http" | cut -d / -f 4-)
+    local challenge_p1=$(echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".cname_validation_p1")
+    local challenge_p2=$(echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".cname_validation_p2")
+    local sld=$(echo $domain | rev | cut -d '.' -f 1,2 | rev)
+
+    curl -X PATCH "https://powerdns.vm.$sld/api/v1/servers/localhost/zones/vm.$sld" \
+        --header "X-API-Key: $POWERDNS_API_KEY" \
+        --header "Authorization: Basic $POWERDNS_CREDENTIALS" \
+        --header "Content-Type: application/json" \
+        --data-raw "{
+          \"rrsets\": [
+            {
+              \"name\": \"$challenge_p1.\",
+              \"type\": \"CNAME\",
+              \"ttl\": 3600,
+              \"changetype\": \"REPLACE\",
+              \"records\": [
+                {
+                  \"content\": \"$challenge_p2.\",
+                  \"disabled\": false
+                }
+              ]
+            }
+          ]
+        }"
     
-    mkdir -p ${challenge_path%/*}
-
-    echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".file_validation_content.[]" > $challenge_path
-
-    httpd .
-    httpd_pid=$(pidof httpd)
-
-    local challenge_response=$(curl -X POST https://api.zerossl.com/certificates/$cert_id/challenges?access_key=$ZEROSSL_API_KEY \
-        -d validation_method=HTTP_CSR_HASH)
-    if [ $(echo $challenge_response | jq -r '.success') == "false" ]; then
-        echo "ERROR: $(echo $challenge_response | jq -r '.error.type')"
-        generate_cert_cleanup $temp_dir $httpd_pid
-        return 1
-    fi
+    curl -X POST https://api.zerossl.com/certificates/$cert_id/challenges?access_key=$ZEROSSL_API_KEY -d validation_method=CNAME_CSR_HASH
 
     for i in $(seq 1 5); do
         echo "Checking verification status... Retry #$i"
@@ -112,7 +135,7 @@ generate_cert() {
 
     if [ $(echo $status_response | jq -r '.validation_completed') == 0 ]; then
         echo "ERROR: Certificate validation failed"
-        generate_cert_cleanup $temp_dir $httpd_pid
+        generate_cert_cleanup $temp_dir $sld $challenge_p1
         return 1
     fi
 
@@ -125,7 +148,7 @@ generate_cert() {
 
     if ! (echo $certificates_response | jq -e '."certificate.crt"' > /dev/null); then
         echo "ERROR: Certificate issuance failed"
-        generate_cert_cleanup $temp_dir $httpd_pid
+        generate_cert_cleanup $temp_dir $sld $challenge_p1
         return 1
     fi
 
@@ -136,32 +159,32 @@ generate_cert() {
     # Copy and rename all files to the PEM format with correct naming
     cp "${temp_dir}/${prefix}_private.pem" "${dest_dir}" || {
         echo "ERROR: Failed to copy private key file"
-        generate_cert_cleanup $temp_dir $httpd_pid
+        generate_cert_cleanup $temp_dir $sld $challenge_p1
         return 1
     }
 
     cp "${temp_dir}/${prefix}_cert.pem" "${dest_dir}" || {
         echo "ERROR: Failed to copy certificate file"
-        generate_cert_cleanup $temp_dir $httpd_pid
+        generate_cert_cleanup $temp_dir $sld $challenge_p1
         return 1
     }
 
     cp "${temp_dir}/${prefix}_chain.pem" "${dest_dir}" || {
         echo "ERROR: Failed to copy chain file"
-        generate_cert_cleanup $temp_dir $httpd_pid
+        generate_cert_cleanup $temp_dir $sld $challenge_p1
         return 1
     }
 
     cp "${temp_dir}/${prefix}_fullchain.pem" "${dest_dir}" || {
         echo "ERROR: Failed to copy fullchain file"
-        generate_cert_cleanup $temp_dir $httpd_pid
+        generate_cert_cleanup $temp_dir $sld $challenge_p1
         return 1
     }
 
     # Extract public key from the certificate
     if ! openssl x509 -pubkey -noout -in "${temp_dir}/${prefix}_cert.pem" > "${dest_dir}/${prefix}_public.pem"; then
         echo "ERROR: Failed to extract public key"
-        generate_cert_cleanup $temp_dir $httpd_pid
+        generate_cert_cleanup $temp_dir $sld $challenge_p1
         return 1
     fi
 
@@ -177,7 +200,7 @@ generate_cert() {
     }
 
     # Clean up
-    generate_cert_cleanup $temp_dir $httpd_pid
+    generate_cert_cleanup $temp_dir $sld $challenge_p1
 
     echo "Certificate details:"
     openssl x509 -noout -text -in "${dest_dir}/${prefix}_cert.pem" | grep -E "Issuer:|Subject:|Not Before:|Not After:" || {

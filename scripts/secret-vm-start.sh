@@ -13,6 +13,9 @@ CONFIG_FILE=$CONFIG_DIR/secret-vm.json
 
 ZEROSSL_API_KEY=$(jq -r '.zerossl_api_key' $CONFIG_FILE)
 
+POWERDNS_API_KEY=$(jq -r '.powerdns_api_key' $CONFIG_FILE)
+POWERDNS_CREDENTIALS=$(jq -r '.powerdns_credentials' $CONFIG_FILE)
+
 SECRET_FS_PERSISTENT=$(jq -r '.secret_fs_persistent' $CONFIG_FILE)
 SECRET_FS_MOUNT_POINT=/mnt/secure
 SECRET_FS_DEVICE=/dev/vda
