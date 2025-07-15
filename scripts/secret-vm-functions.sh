@@ -311,7 +311,15 @@ EOF
     systemctl daemon-reload
     systemctl restart secret-vm-attest-rest
     echo "Switching REST server to HTTPS: Done."
-    
+
+    echo "Registering quote in automata..."
+    local response=$(
+        curl ${AUTOMATA_ENDPOINT}/${AUTOMATA_API_KEY} \
+            -H 'Content-Type: application/json'
+            -d "{\"id\": 1,\"jsonrpc\": \"2.0\",\"method\": \"tee_verifyQuote\",\"params\": [\"0x$QUOTE\"]}"
+    )
+    echo "Registering quote in automata: Done."
+
     echo "Finalizing: Done."
 
     return 0
