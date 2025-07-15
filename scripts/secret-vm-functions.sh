@@ -108,10 +108,12 @@ setup_docker() {
 
     systemctl start docker.socket
 
-    docker plugin install --grant-all-permissions --alias opa-docker-authz ghcr.io/open-policy-agent/opa-docker-authz:v0.10 opa-args="-config-file /opa/config/opa-config.yaml"
-    jq ". + {\"authorization-plugins\": [\"opa-docker-authz\"]}" /etc/docker/daemon.json > tmp.json
-    mv tmp.json /etc/docker/daemon.json
-    kill -HUP $(pidof dockerd)
+    if ! docker plugin ls | grep opa-docker-authz 2>&1 >/dev/null; then
+        docker plugin install --grant-all-permissions --alias opa-docker-authz ghcr.io/open-policy-agent/opa-docker-authz:v0.10 opa-args="-config-file /opa/config/opa-config.yaml"
+        jq ". + {\"authorization-plugins\": [\"opa-docker-authz\"]}" /etc/docker/daemon.json > tmp.json
+        mv tmp.json /etc/docker/daemon.json
+        kill -HUP $(pidof dockerd)
+    fi
 
     echo "Setting up Docker: Done."
 }
