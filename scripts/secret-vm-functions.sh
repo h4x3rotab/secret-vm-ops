@@ -315,10 +315,16 @@ EOF
     echo "Registering quote in automata..."
     local response=$(
         curl ${AUTOMATA_ENDPOINT}/${AUTOMATA_API_KEY} \
-            -H 'Content-Type: application/json'
+            -H 'Content-Type: application/json' \
             -d "{\"id\": 1,\"jsonrpc\": \"2.0\",\"method\": \"tee_verifyQuote\",\"params\": [\"0x$QUOTE\"]}"
     )
-    echo "Registering quote in automata: Done."
+    if [ -n "$response" ]; then
+        local txHash=$(echo $response | jq -r '.result.txHash')
+        echo "TxHash: $txHash"
+        echo "Registering quote in automata: Done."
+    else
+        echo "Registering quote in automata: Failed."
+    fi
 
     echo "Finalizing: Done."
 
