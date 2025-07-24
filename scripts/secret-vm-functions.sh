@@ -320,10 +320,16 @@ EOF
     )
     if [ -n "$response" ]; then
         local txHash=$(echo $response | jq -r '.result.txHash')
-        echo $response
-        echo "TxHash: $txHash"
-        echo "Registering quote in automata: Done."
+        if [ "$txHash" == "null" ]; then
+            echo "ERROR: txHash is null"
+            echo $response | jq '.error'
+            echo "Registering quote in automata: Failed."
+        else
+            echo "TxHash: $txHash"
+            echo "Registering quote in automata: Done."
+        fi
     else
+        echo "ERROR: Response is empty"
         echo "Registering quote in automata: Failed."
     fi
 
