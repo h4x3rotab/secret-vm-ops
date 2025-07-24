@@ -320,11 +320,14 @@ EOF
     )
     if [ -n "$response" ]; then
         local txHash=$(echo $response | jq -r '.result.txHash')
+        echo $response
         echo "TxHash: $txHash"
         echo "Registering quote in automata: Done."
     else
         echo "Registering quote in automata: Failed."
     fi
+
+    umount $CONFIG_DIR
 
     echo "Finalizing: Done."
 
