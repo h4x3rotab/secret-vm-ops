@@ -124,7 +124,7 @@ generate_cert() {
           ]
         }"
     
-    curl -s -X POST https://api.zerossl.com/certificates/$cert_id/challenges?access_key=$ZEROSSL_API_KEY -d validation_method=CNAME_CSR_HASH > /dev/null
+    echo "CNAME Challenge: $challenge_p1 | $challenge_p2"
 
     for i in $(seq 1 5); do
         echo "Checking verification status... Retry #$i"
@@ -141,6 +141,7 @@ generate_cert() {
 
     for i in $(seq 1 60); do
         echo "Checking certificates status... Retry #$i"
+        curl -s -X POST https://api.zerossl.com/certificates/$cert_id/challenges?access_key=$ZEROSSL_API_KEY -d validation_method=CNAME_CSR_HASH > /dev/null
         local certificates_response=$(curl -s https://api.zerossl.com/certificates/$cert_id/download/return?access_key=$ZEROSSL_API_KEY)
         (echo $certificates_response | jq -e '."certificate.crt"' > /dev/null) && break
         sleep 10
