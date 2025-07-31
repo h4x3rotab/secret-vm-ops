@@ -97,6 +97,36 @@ setup_docker() {
 
     fi
 
+    # Query KMS for docker credentials
+    local kms_docker_credentials_json=$(kms-query get_docker_credentials_by_image "$QUOTE" "$COLLATERAL")
+    local encrypted_username=$(echo "$kms_docker_credentials_json" | jq -r '.encrypted_username // empty')
+    local encrypted_password=$(echo "$kms_docker_credentials_json" | jq -r '.encrypted_password // empty')
+    local pubkey=$(echo "$kms_docker_credentials_json"  | jq -r '.encryption_pub_key       // empty')
+
+    # Attempt to decrypt and write to .env
+    if test_valid_hex_data "encrypted_username" && test_valid_hex_data "pubkey" && test_valid_hex_data "encrypted_password"; then
+        local hex_username=$(crypt-tool decrypt -s "$SEED" -d "$encrypted_username" -p "$pubkey")
+        local hex_password=$(crypt-tool decrypt -s "$SEED" -d "$encrypted_password" -p "$pubkey")
+        if test_valid_hex_data "hex_username" && test_valid_hex_data "hex_password"; then
+            # Convert hex string to binary data
+            local escaped_username=$(echo "$hex_username" | sed 's/../\\x&/g')
+            local escaped_password=$(echo "$hex_password" | sed 's/../\\x&/g')
+            local docker_username=$(printf '%b' "$escaped_username")
+            local docker_password=$(printf '%b' "$escaped_password")
+
+            echo "Trying to log in to docker registry $DOCKER_REGISTRY..."
+            if ! (echo "$docker_password" | docker login --username "$docker_username" --password-stdin $DOCKER_REGISTRY); then
+                echo "Trying to log in to docker registry $DOCKER_REGISTRY: Failed"
+            else
+                echo "Trying to log in to docker registry $DOCKER_REGISTRY: Done"
+            fi
+        else
+            echo "Failed to decrypt docker credentials"
+        fi
+    else
+        echo "No docker credentials provided"
+    fi
+
     cp $CONFIG_DIR/docker-files.tar . && tar xkvf ./docker-files.tar || true
     popd
 

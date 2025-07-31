@@ -15,6 +15,8 @@ POWERDNS_CREDENTIALS=$(jq -r '.powerdns_credentials' $CONFIG_FILE)
 AUTOMATA_API_KEY=$(jq -r '.automata_api_key' $CONFIG_FILE)
 AUTOMATA_ENDPOINT=$(jq -r '.automata_endpoint' $CONFIG_FILE)
 
+DOCKER_REGISTRY=$(jq -r '.docker_registry // empty' $CONFIG_FILE)
+
 SECRET_FS_PERSISTENT=$(jq -r '.secret_fs_persistent' $CONFIG_FILE)
 SECRET_FS_MOUNT_POINT=/mnt/secure
 SECRET_FS_DEVICE=/dev/vda
