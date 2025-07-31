@@ -312,21 +312,23 @@ func toInterfaceSlice(b []byte) []interface{} {
 func main() {
 	// detect command index
 	i := 1
-    for ; i < len(os.Args); i++ {
-        if os.Args[i] == "get_secret_key" ||
-           os.Args[i] == "get_env_by_image" ||
-           os.Args[i] == "get_secret_key_by_image" ||
-           os.Args[i] == "list_image_filters" {
-            break
-        }
-    }
-    if i == len(os.Args) {
-        fmt.Println("Usage: go run kms_query.go [<extra_endpoint>...] get_secret_key service_id quoteHex collateralHex")
-        fmt.Println("       go run kms_query.go [<extra_endpoint>...] get_env_by_image quoteHex collateralHex")
-        fmt.Println("       go run kms_query.go [<extra_endpoint>...] get_secret_key_by_image quoteHex collateralHex")
-        fmt.Println("       go run kms_query.go [<extra_endpoint>...] list_image_filters service_id")
-        os.Exit(1)
-    }
+	for ; i < len(os.Args); i++ {
+		if os.Args[i] == "get_secret_key" ||
+			os.Args[i] == "get_env_by_image" ||
+			os.Args[i] == "get_secret_key_by_image" ||
+			os.Args[i] == "get_docker_credentials_by_image" ||
+			os.Args[i] == "list_image_filters" {
+			break
+		}
+	}
+	if i == len(os.Args) {
+		fmt.Println("Usage: go run kms_query.go [<extra_endpoint>...] get_secret_key service_id quoteHex collateralHex")
+		fmt.Println("       go run kms_query.go [<extra_endpoint>...] get_env_by_image quoteHex collateralHex")
+		fmt.Println("       go run kms_query.go [<extra_endpoint>...] get_secret_key_by_image quoteHex collateralHex")
+		fmt.Println("       go run kms_query.go [<extra_endpoint>...] get_docker_credentials_by_image quoteHex collateralHex")
+		fmt.Println("       go run kms_query.go [<extra_endpoint>...] list_image_filters service_id")
+		os.Exit(1)
+	}
 	// any CLI-provided endpoints go at the front
 	if i > 1 {
 		endpoints = append(endpoints, os.Args[1:i]...)
@@ -368,17 +370,26 @@ func main() {
 		c, _ := hex.DecodeString(args[1])
 		query = map[string]interface{}{"get_secret_key_by_image": map[string]interface{}{"quote": toInterfaceSlice(q), "collateral": toInterfaceSlice(c)}}
 
-    case "list_image_filters":
-        if len(args) != 1 {
-            fmt.Println("Usage: list_image_filters service_id")
-            os.Exit(1)
-        }
-        sid := args[0]
-        query = map[string]interface{}{
-            "list_image_filters": map[string]interface{}{
-                "service_id": sid,
-            },
-        }
+	case "get_docker_credentials_by_image":
+		if len(args) != 2 {
+			fmt.Println("Usage: get_docker_credentials_by_image quoteHex collateralHex")
+			os.Exit(1)
+		}
+		q, _ := hex.DecodeString(args[0])
+		c, _ := hex.DecodeString(args[1])
+		query = map[string]interface{}{"get_docker_credentials_by_image": map[string]interface{}{"quote": toInterfaceSlice(q), "collateral": toInterfaceSlice(c)}}
+
+	case "list_image_filters":
+		if len(args) != 1 {
+			fmt.Println("Usage: list_image_filters service_id")
+			os.Exit(1)
+		}
+		sid := args[0]
+		query = map[string]interface{}{
+			"list_image_filters": map[string]interface{}{
+				"service_id": sid,
+			},
+		}
 
 	default:
 		fmt.Println("Unknown command", cmd)
