@@ -66,11 +66,13 @@ setup_docker() {
     mkdir -p crypto
     pushd crypto
     # generate docker keypair and add pubkey to attestation
-    if [ ! -e docker_private_key_ed25519.pem ]; then
+    if [ ! -e docker_public_key_ed25519.pem ]; then
         if ! generate_keypairs docker_private_key docker_public_key; then
             echo "Failed to generate docker keypairs"
             return 1
         fi
+        mkdir -p /mnt/secure/keys
+        mv docker_private_key*.pem /mnt/secure/keys
     fi
     popd
 
@@ -103,7 +105,6 @@ setup_docker() {
     local encrypted_password=$(echo "$kms_docker_credentials_json" | jq -r '.encrypted_password // empty')
     local pubkey=$(echo "$kms_docker_credentials_json"  | jq -r '.encryption_pub_key       // empty')
 
-    # Attempt to decrypt and write to .env
     if test_valid_hex_data "encrypted_username" && test_valid_hex_data "pubkey" && test_valid_hex_data "encrypted_password"; then
         local hex_username=$(crypt-tool decrypt -s "$SEED" -d "$encrypted_username" -p "$pubkey")
         local hex_password=$(crypt-tool decrypt -s "$SEED" -d "$encrypted_password" -p "$pubkey")
@@ -323,6 +324,9 @@ schedule_certs_renewal() {
 
 finalize() {
     echo "Finalizing..."
+
+    # start signing server
+    signing-server -port 49153 &
 
     renew-certificates.sh
     echo "Scheduling certs renewal..."
