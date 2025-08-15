@@ -78,8 +78,21 @@ setup_docker() {
 
     mkdir -p usr
     pushd usr
+    
     # Query KMS for encrypted environment variables
-    local kms_env_json=$(kms-query get_env_by_image "$QUOTE" "$COLLATERAL")
+    # If service_id is present in CONFIG_FILE, use service-scoped env; otherwise use image-scoped env
+    local configured_service_id
+    configured_service_id=$(jq -r '.service_id // empty' "$CONFIG_FILE")
+
+    local kms_env_json
+    if [ -n "$configured_service_id" ] && [ "$configured_service_id" != "null" ]; then
+        echo "Using service_id=$configured_service_id to fetch env secrets"
+        kms_env_json=$(kms-query get_env_by_service "$configured_service_id" "$QUOTE" "$COLLATERAL")
+    else
+        echo "No service_id in config; fetching env secrets by image attestation"
+        kms_env_json=$(kms-query get_env_by_image "$QUOTE" "$COLLATERAL")
+    fi
+
     local encrypted=$(echo "$kms_env_json" | jq -r '.encrypted_secrets_plaintext // empty')
     local pubkey=$(echo "$kms_env_json"  | jq -r '.encryption_pub_key       // empty')
 
