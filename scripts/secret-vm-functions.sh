@@ -397,15 +397,15 @@ EOF
     if [ -n "$response" ]; then
         local txHash=$(echo $response | jq -r '.result.txHash')
         if [ "$txHash" == "null" ]; then
-            echo "ERROR: txHash is null"
+            echo "ERROR: Automata Attestation TX Hash is null"
             echo $response | jq '.error'
             echo "Registering quote in automata: Failed."
         else
-            echo "TxHash: $txHash"
+            echo "Automata Attestation TX Hash: $txHash"
             echo "Registering quote in automata: Done."
         fi
     else
-        echo "ERROR: Response is empty"
+        echo "ERROR: Automata Attestation Response is empty"
         echo "Registering quote in automata: Failed."
     fi
 
