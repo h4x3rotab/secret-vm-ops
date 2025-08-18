@@ -78,7 +78,7 @@ setup_docker() {
 
     mkdir -p usr
     pushd usr
-    
+
     # Query KMS for encrypted environment variables
     # If service_id is present in CONFIG_FILE, use service-scoped env; otherwise use image-scoped env
     local configured_service_id
@@ -162,6 +162,31 @@ setup_docker() {
     echo "Setting up Docker: Done."
 }
 
+write_system_info() {
+    # Path where system info will be stored
+    local out="$SECRET_FS_MOUNT_POINT/system_info.json"
+
+    # Detect environment type
+    local env="prod"
+    if [ -e /etc/systemd/system/getty.service ]; then
+        env="dev"
+    fi
+
+    # Try to extract service_id from secret_vm.json (if present and valid)
+    local sid
+    sid=$(jq -r '.service_id // empty' "$CONFIG_FILE" 2>/dev/null)
+
+    # Build JSON object: always include env, include service_id only if valid
+    if [ -n "$sid" ] && [ "$sid" != "null" ]; then
+        jq -n --arg env "$env" --arg service_id "$sid" \
+           '{env: $env, service_id: $service_id}' > "$out"
+    else
+        jq -n --arg env "$env" '{env: $env}' > "$out"
+    fi
+
+    echo "system_info.json written to $out"
+}
+
 setup_secret_fs() {
     echo "Setting up encrypted filesystem..."
     if [ "$SECRET_FS_PERSISTENT" == false ]; then
@@ -182,6 +207,10 @@ setup_secret_fs() {
     mount_secret_fs $password $SECRET_FS_DEVICE
     safe_remove_outdated
     attest-tool report > $SECRET_FS_MOUNT_POINT/self_report.txt
+
+    # Write system_info.json file
+    write_system_info
+
     echo "Setting up encrypted filesystem: Done."
 }
 
