@@ -172,28 +172,19 @@ write_system_info() {
         env="dev"
     fi
 
-    # Try to extract service_id and private_mode from secret_vm.json (if present and valid)
+    # Extract fields
     local sid pmod
     sid=$(jq -r '.service_id // empty' "$CONFIG_FILE" 2>/dev/null)
     pmod=$(jq -r '.private_mode // empty' "$CONFIG_FILE" 2>/dev/null)
 
-    # Build JSON object
-    if [ -n "$sid" ] && [ "$sid" != "null" ]; then
-        if [ -n "$pmod" ] && [ "$pmod" != "null" ]; then
-            jq -n --arg env "$env" --arg service_id "$sid" --arg private_mode "$pmod" \
-               '{env: $env, service_id: $service_id, private_mode: $private_mode}' > "$out"
-        else
-            jq -n --arg env "$env" --arg service_id "$sid" \
-               '{env: $env, service_id: $service_id}' > "$out"
-        fi
-    else
-        if [ -n "$pmod" ] && [ "$pmod" != "null" ]; then
-            jq -n --arg env "$env" --arg private_mode "$pmod" \
-               '{env: $env, private_mode: $private_mode}' > "$out"
-        else
-            jq -n --arg env "$env" '{env: $env}' > "$out"
-        fi
-    fi
+    # Build JSON dynamically
+    jq -n \
+       --arg env "$env" \
+       $( [ -n "$sid" ] && [ "$sid" != "null" ] && echo --arg service_id "$sid" ) \
+       $( [ -n "$pmod" ] && [ "$pmod" != "null" ] && echo --argjson private_mode "$pmod" ) \
+       '{env: $env}
+        + ( $service_id   | select(. != null)   | {service_id: .}   )
+        + ( $private_mode | select(. != null)   | {private_mode: .} )' > "$out"
 
     echo "system_info.json written to $out"
 }
