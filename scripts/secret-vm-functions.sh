@@ -163,30 +163,27 @@ setup_docker() {
 }
 
 write_system_info() {
-    # Path where system info will be stored
+    # Where to write system info
     local out="$SECRET_FS_MOUNT_POINT/system_info.json"
 
-    # Detect environment type
+    # Detect environment
     local env="prod"
     if [ -e /usr/lib/systemd/system/getty@.service ]; then
         env="dev"
     fi
 
-    # Extract fields
-    local sid pmod
-    sid=$(jq -r '.service_id // empty' "$CONFIG_FILE" 2>/dev/null)
-    pmod=$(jq -r '.private_mode // empty' "$CONFIG_FILE" 2>/dev/null)
-
-    # Build JSON dynamically
-    jq -n \
-       --arg env "$env" \
-       $( [ -n "$sid" ] && [ "$sid" != "null" ] && echo --arg service_id "$sid" ) \
-       $( [ -n "$pmod" ] && [ "$pmod" != "null" ] && echo --argjson private_mode "$pmod" ) \
-       '{env: $env}
-        + ( $service_id   | select(. != null)   | {service_id: .}   )
-        + ( $private_mode | select(. != null)   | {private_mode: .} )' > "$out"
-
-    echo "system_info.json written to $out"
+    # Build JSON from CONFIG_FILE, preserving types and including keys only if present
+    if jq --arg env "$env" '
+        { env: $env }
+        + ( if has("service_id")   then { service_id: .service_id }   else {} end )
+        + ( if has("private_mode") then { private_mode: .private_mode } else {} end )
+    ' "$CONFIG_FILE" > "$out"; then
+        echo "system_info.json written to $out"
+    else
+        # Fallback: write env-only if CONFIG_FILE is missing or invalid
+        jq -n --arg env "$env" '{ env: $env }' > "$out"
+        echo "system_info.json (env-only) written to $out"
+    fi
 }
 
 setup_secret_fs() {
