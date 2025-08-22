@@ -258,6 +258,11 @@ setup_docker() {
         kill -HUP $(pidof dockerd)
     fi
 
+    echo "Stopping and removing existing containers (if any)..."
+    docker stop $(docker ps -q) || echo "Containers stopping failed (okay if there were no containers)"
+    docker container prune -f || echo "Containers pruning failed"
+    echo "Stopping and removing existing containers (if any): Done."
+
     echo "Setting up Docker: Done."
 }
 
