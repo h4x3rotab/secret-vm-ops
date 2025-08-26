@@ -316,6 +316,15 @@ setup_secret_fs() {
     # Write system_info.json file
     write_system_info
 
+    echo "Changing permission..."
+    chmod -R 0777 /mnt/secure/.ollama || true
+    chmod -R 0777 /mnt/secure/stt-models || true
+    chmod -R 0777 /mnt/secure/stt-logs || true
+    chmod -R 0777 /mnt/secure/tts-data || true
+    chmod -R 0777 /mnt/secure/tts-models || true
+    chmod -R 0777 /mnt/secure/tts-logs || true
+    echo "Changing permission: Done."
+
     echo "Setting up encrypted filesystem: Done."
 }
 
