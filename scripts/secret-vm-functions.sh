@@ -7,6 +7,11 @@ source utils.sh
 
 setup_env() {
     echo "Setting up env..."
+
+    # print SecretVM version from /etc/os-release
+    local vm_version=$(grep '^VERSION=' /etc/os-release | cut -d= -f2 | tr -d '"')
+    echo "SecretVM version: $vm_version"
+    
     # get random 32 bytes
     SEED=$(crypt-tool rand)
     if ! test_valid_hex_data "SEED"; then
