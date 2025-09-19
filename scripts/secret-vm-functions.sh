@@ -84,6 +84,23 @@ setup_docker() {
     mkdir -p usr
     pushd usr
 
+    # dev override for contract address (only when DEBUG=true)
+    if [ "${DEBUG,,}" = "true" ]; then
+        local cfg_kms_addr
+        cfg_kms_addr=$(jq -r '.kms_contract_address // empty' "$CONFIG_FILE")
+        if [ -n "$cfg_kms_addr" ] && [ "$cfg_kms_addr" != "null" ]; then
+            KMS_FLAGS+=(--contract "$cfg_kms_addr")
+            echo "Using custom KMS contract address (dev): $cfg_kms_addr"
+        fi
+    fi
+
+    # optional VM password
+    local cfg_vm_password
+    cfg_vm_password=$(jq -r '.vm_password // empty' "$CONFIG_FILE")
+    if [ -n "$cfg_vm_password" ] && [ "$cfg_vm_password" != "null" ]; then
+        KMS_FLAGS+=(--password "$cfg_vm_password")
+    fi
+
     # Query KMS for encrypted environment variables
     # If service_id is present in CONFIG_FILE, use service-scoped env; otherwise use image-scoped env
     local configured_service_id
@@ -92,10 +109,10 @@ setup_docker() {
     local kms_env_json
     if [ -n "$configured_service_id" ] && [ "$configured_service_id" != "null" ]; then
         echo "Using service_id=$configured_service_id to fetch env secrets"
-        kms_env_json=$(kms-query get_env_by_service "$configured_service_id" "$QUOTE" "$COLLATERAL")
+        kms_env_json=$(kms-query "${KMS_FLAGS[@]}" get_env_by_service "$configured_service_id" "$QUOTE" "$COLLATERAL")
     else
         echo "No service_id in config; fetching env secrets by image attestation"
-        kms_env_json=$(kms-query get_env_by_image "$QUOTE" "$COLLATERAL")
+        kms_env_json=$(kms-query "${KMS_FLAGS[@]}" get_env_by_image "$QUOTE" "$COLLATERAL")
     fi
 
     local encrypted=$(echo "$kms_env_json" | jq -r '.encrypted_secrets_plaintext // empty')
@@ -232,15 +249,34 @@ get_master_secret() {
     local configured_service_id
     configured_service_id=$(jq -r '.service_id // empty' "$CONFIG_FILE")
 
+    # ---- Build common KMS flags once ----
+    local KMS_FLAGS=()
+
+    if [ "${DEBUG,,}" = "true" ]; then
+        local cfg_kms_addr
+        cfg_kms_addr=$(jq -r '.kms_contract_address // empty' "$CONFIG_FILE")
+        if [ -n "$cfg_kms_addr" ] && [ "$cfg_kms_addr" != "null" ]; then
+            KMS_FLAGS+=(--contract "$cfg_kms_addr")
+            echo "Using custom KMS contract address (dev): $cfg_kms_addr"
+        fi
+    fi
+
+    local cfg_vm_password
+    cfg_vm_password=$(jq -r '.vm_password // empty' "$CONFIG_FILE")
+    if [ -n "$cfg_vm_password" ] && [ "$cfg_vm_password" != "null" ]; then
+        KMS_FLAGS+=(--password "$cfg_vm_password")
+    fi
+
+    # ---- Query KMS for master secret ----
     local kms_res
     if [ -n "$configured_service_id" ] && [ "$configured_service_id" != "null" ]; then
         # If service_id is defined, fetch the secret for that service
         echo "Using service_id=$configured_service_id to fetch master secret"
-        kms_res=$(kms-query get_secret_key "$configured_service_id" "$QUOTE" "$COLLATERAL")
+        kms_res=$(kms-query "${KMS_FLAGS[@]}" get_secret_key "$configured_service_id" "$QUOTE" "$COLLATERAL")
     else
         # Otherwise, use image-based attestation to retrieve secret
         echo "No service_id in config; fetching master secret by image attestation"
-        kms_res=$(kms-query get_secret_key_by_image "$QUOTE" "$COLLATERAL")
+        kms_res=$(kms-query "${KMS_FLAGS[@]}" get_secret_key_by_image "$QUOTE" "$COLLATERAL")
     fi
 
     # Attempt to extract error message from the KMS response
