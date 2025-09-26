@@ -322,16 +322,80 @@ get_master_secret() {
     return 0
 }
 
+run_check() {
+    local condition=$1
+    local error_message=$2
+    local filename="$3"
+
+    local json_content=$(cat "$filename")
+    
+    if ! echo "$json_content" | jq -e "$condition" > /dev/null; then
+        echo "Validation Error: $error_message"
+        return 1
+    fi
+    return 0
+}
+
+validate_encrypted_fs_header() {
+    local filename="$1"
+    if [[ ! -r "$filename" ]]; then
+        echo "File not found or not readable: $filename"
+        return 1
+    fi
+
+    run_check '(.keyslots | length) == 1' "Expected 1 keyslot" header.json || return 1
+    run_check '.keyslots."0".type == "luks2"' "Expected luks2 keyslot" header.json || return 1
+    run_check '.keyslots."0".area.encryption == "aes-xts-plain64"' "Expected aes-xts-plain64 encryption" header.json || return 1
+    run_check '.keyslots."0".kdf.type == "argon2id"' "Expected argon2id kdf" header.json || return 1
+    run_check '(.tokens | length) == 0' "Expected 0 tokens" header.json || return 1
+    run_check '(.segments | length) == 1' "Expected 1 segment" header.json || return 1
+    run_check '.segments."0".type == "crypt"' "Expected crypt segment" header.json || return 1
+    run_check '.segments."0".encryption == "aes-xts-plain64"' "Expected aes-xts-plain64 encryption" header.json || return 1
+    run_check '.segments."0" | (has("flags") | not) or (.flags | length == 0)' "Segment contains unexpected flags" header.json || return 1
+    return 0
+}
+
+open_encrypted_fs() {
+    local fs_passwd="$1"
+    local fs_container_path="$2"
+
+    echo "Opening encrypted file system..."
+    rm -f /tmp/luks_header
+    # Store header in confidential RAM fs
+    if ! cryptsetup luksHeaderBackup --header-backup-file /tmp/luks_header $fs_container_path; then
+        echo "Opening encrypted file system: luksHeaderBackup Failed."
+        return 1
+    fi
+    # Dump JSON metadata header to a file
+    if ! cryptsetup luksDump --type luks2 --dump-json-metadata /tmp/luks_header > header.json; then
+        echo "Opening encrypted file system: luksDump Failed."
+        return 1
+    fi
+    # Validate the header
+    if ! validate_encrypted_fs_header header.json; then
+        echo "Opening encrypted file system: Validation Failed."
+        return 1
+    fi
+    rm -f header.json
+    if ! echo -n $fs_passwd | cryptsetup luksOpen --type luks2 --header /tmp/luks_header $fs_container_path encrypted_volume; then
+        echo "Opening encrypted file system: Failed."
+        return 1
+    fi
+    return 0
+}
 
 mount_secret_fs() {
     local fs_passwd="$1"
     local fs_container_path="$2"
 
     echo "Opening existing encrypted file system..."
-    if ! (echo -n $fs_passwd | cryptsetup luksOpen $fs_container_path encrypted_volume); then
+    if ! open_encrypted_fs $fs_passwd $fs_container_path; then
         echo "Creating encrypted file system..."
-        echo -n $fs_passwd | cryptsetup luksFormat --pbkdf pbkdf2 $fs_container_path
-        echo -n $fs_passwd | cryptsetup luksOpen $fs_container_path encrypted_volume
+        echo -n $fs_passwd | cryptsetup luksFormat --type luks2 --pbkdf argon2id $fs_container_path
+        if ! open_encrypted_fs $fs_passwd $fs_container_path; then
+            echo "CRITICAL: Failed to create and/or open encrypted fs. Exiting..."
+            exit 1
+        fi
         mkfs.ext4 /dev/mapper/encrypted_volume
     fi
 
