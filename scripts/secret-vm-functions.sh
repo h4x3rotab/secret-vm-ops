@@ -131,7 +131,6 @@ setup_docker() {
     else
         echo "No environment variables provided"
         rm -f .env
-
     fi
 
     # Query KMS for docker credentials
@@ -165,6 +164,10 @@ setup_docker() {
 
     cp $CONFIG_DIR/docker-files.tar . && tar xkvf ./docker-files.tar || true
     popd
+
+    # duplicate usr/.env to docker_wd to support env variables in docker-compose.yaml
+    rm -f .env
+    cp usr/.env . || true
 
     popd
 
