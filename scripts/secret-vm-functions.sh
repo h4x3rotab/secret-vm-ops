@@ -81,6 +81,7 @@ setup_docker() {
     fi
     popd
 
+    rm -rf usr
     mkdir -p usr
     pushd usr
 
@@ -162,7 +163,7 @@ setup_docker() {
         echo "No docker credentials provided"
     fi
 
-    cp $CONFIG_DIR/docker-files.tar . && tar xkvf ./docker-files.tar || true
+    cp $CONFIG_DIR/docker-files.tar . && tar xvf ./docker-files.tar || true
     popd
 
     # duplicate usr/.env to docker_wd to support env variables in docker-compose.yaml
