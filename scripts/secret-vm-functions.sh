@@ -202,6 +202,8 @@ write_system_info() {
         { env: $env }
         + ( if has("service_id")   then { service_id: .service_id }   else {} end )
         + ( if has("private_mode") then { private_mode: .private_mode } else {} end )
+        + ( if has("secretvm_dev_token") then { secretvm_dev_token: .secretvm_dev_token } else {} end )
+        + ( if has("endpoints_mask")     then { endpoints_mask: .endpoints_mask }         else {} end )
     ' "$CONFIG_FILE" > "$out"; then
         echo "system_info.json written to $out"
     else
