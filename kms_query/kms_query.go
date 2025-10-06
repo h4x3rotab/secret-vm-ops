@@ -357,7 +357,7 @@ func sortEndpointsByHeight(eps []string) []string {
 	for _, ep := range eps {
 		list = append(list, item{ep: ep, h: getHeightFast(ep)})
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].h > list[j].h })
+	sort.SliceStable(list, func(i, j int) bool { return list[i].h > list[j].h })
 	out := make([]string, len(list))
 	for i := range list {
 		out[i] = list[i].ep
