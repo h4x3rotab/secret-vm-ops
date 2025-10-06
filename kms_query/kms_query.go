@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 
 // HTTP client with 30s timeout for all requests
 var httpClient = &http.Client{Timeout: 10 * time.Second}
+var httpClientFast = &http.Client{Timeout: 1 * time.Second}
 
 // HKDF salt used in key derivation
 var hkdfSalt = []byte{
@@ -33,10 +36,8 @@ var hkdfSalt = []byte{
 // Hardcoded default endpoints
 var defaultEndpoints = []string{
 	"https://lcd.secret.tactus.starshell.net",
-	"https://rpc.ankr.com/http/scrt_cosmos",
+	"https://binance-lcd-v3.scrtlabs.com/",
 	"https://1rpc.io/scrt-lcd",
-	"https://secretnetwork-api.lavenderfive.com:443",
-	"https://rest-secret.01node.com",
 }
 
 // Final list of endpoints (defaults + CLI extras)
@@ -324,6 +325,46 @@ func isCmd(s string) bool {
 	}
 }
 
+// getHeightFast is taking height from /cosmos/base/node/v1beta1/status
+func getHeightFast(base string) int64 {
+	b := strings.TrimRight(base, "/")
+	resp, err := httpClientFast.Get(b + "/cosmos/base/node/v1beta1/status")
+	if err != nil {
+		return -1
+	}
+	defer resp.Body.Close()
+
+	var v struct {
+		Height string `json:"height"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		return -1
+	}
+	h, err := strconv.ParseInt(v.Height, 10, 64)
+	if err != nil {
+		return -1
+	}
+	return h
+}
+
+// sortEndpointsByHeight is sorting endpoints by height in descending order
+func sortEndpointsByHeight(eps []string) []string {
+	type item struct {
+		ep string
+		h  int64
+	}
+	list := make([]item, 0, len(eps))
+	for _, ep := range eps {
+		list = append(list, item{ep: ep, h: getHeightFast(ep)})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].h > list[j].h })
+	out := make([]string, len(list))
+	for i := range list {
+		out[i] = list[i].ep
+	}
+	return out
+}
+
 // main parses CLI args, builds the LCD query, and prints JSON result
 func main() {
 	var extraEP []string
@@ -368,6 +409,7 @@ func main() {
 		endpoints = append(endpoints, extraEP...)
 	}
 	endpoints = append(endpoints, defaultEndpoints...)
+	endpoints = sortEndpointsByHeight(endpoints)
 
 	// Default contract address; can be overridden via --contract (ONLY ON DEV MACHINES)
 	contractAddr := "secret1w500qy39wtwaghwn9e5qu5sx23k2xtjfkj20as"
