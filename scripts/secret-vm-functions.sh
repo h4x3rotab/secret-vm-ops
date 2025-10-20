@@ -499,7 +499,7 @@ EOF
 
     echo "Registering quote in automata..."
     local response=$(
-        curl ${AUTOMATA_ENDPOINT}/${AUTOMATA_API_KEY} \
+        curl -s ${AUTOMATA_ENDPOINT}/${AUTOMATA_API_KEY} \
             -H 'Content-Type: application/json' \
             -d "{\"id\": 1,\"jsonrpc\": \"2.0\",\"method\": \"tee_verifyQuote\",\"params\": [\"0x$QUOTE\"]}"
     )
@@ -516,6 +516,47 @@ EOF
     else
         echo "ERROR: Automata Attestation Response is empty"
         echo "Registering quote in automata: Failed."
+    fi
+
+    echo "Registering quote in zkVerify..."
+    local response=$(cat $PATH_ATTESTATION_TDX | tr -d '\n' | jq -R -s '{"quote": .}' | curl -s -X POST ${ZKVERIFY_ENDPOINT}/prove -d @- -H "Content-Type: application/json")
+    if [ -n "$response" ]; then
+        local taskId=$(echo $response | jq -r '.task_id')
+        if [ "$taskId" == "null" ]; then
+            local status=$(echo $response | jq -r '.status')
+            if [[ "$status" == "Completed" ]]; then
+                local txHash=$(echo $status_response | jq -r '.data.tx_hash')
+                echo "zkVerify TX Hash: $txHash"
+                echo "Registering quote in zkVerify: Done."
+            else
+                echo "ERROR: Unexpected error."
+                echo "Registering quote in zkVerify: Failed."
+            fi
+        else
+            echo "zkVerify Task ID: $taskId"
+            for i in $(seq 1 60); do
+                echo -n "$i: Verification status: "
+                local status_response=$(curl -s https://tee-verify.zkverify.io/status/$taskId)
+                local status=$(echo $status_response | jq -r '.status')
+                echo "$status"
+                if [[ "$status" == "Completed" ]]; then
+                    local txHash=$(echo $status_response | jq -r '.data.tx_hash')
+                    echo "zkVerify TX Hash: $txHash"
+                    echo "Registering quote in zkVerify: Done."
+                    break
+                else 
+                    if [[ "$status" == "Failed" ]]; then
+                        local error=$(echo $status_response | jq -r '.data.error')
+                        echo "Registering quote in zkVerify failed: $error"
+                        break
+                    fi
+                fi
+                sleep 10
+            done
+        fi
+    else
+        echo "ERROR: zkVerify Response is empty"
+        echo "Registering quote in zkVerify: Failed."
     fi
 
     umount $CONFIG_DIR
