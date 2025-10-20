@@ -559,6 +559,8 @@ EOF
         echo "Registering quote in zkVerify: Failed."
     fi
 
+    setup_fluentbit
+
     umount $CONFIG_DIR
 
     echo "Finalizing: Done."
@@ -626,4 +628,75 @@ renew_certificates() {
 
     generate_attestation $CERT_PATH
     echo "Renewing certificates: Done"
+}
+
+setup_fluentbit() {
+    echo "Setting up fluent-bit..."
+    if [ -f "${DOCKER_WD}/.env" ]; then
+      set -a
+      source "${DOCKER_WD}/.env"
+      set +a
+    else
+      echo "ERROR: .env file not found, skipping fluent-bit setup"
+      return
+    fi
+
+    if [ -z "${SECRET_VM_LFWD_HOST}" ] || [ -z "${SECRET_VM_LFWD_PORT}" ]; then
+      echo "ERROR: Mandatory variables SECRET_VM_LFWD_HOST and SECRET_VM_LFWD_PORT are not set, skipping fluent-bit setup"
+      return
+    fi
+
+    echo "Generating fluent-bit.yaml..."
+
+    cat > "/etc/fluent-bit.yaml" << EOF
+service:
+  flush: 5
+  log_level: info
+
+pipeline:
+  inputs:
+    - name: systemd
+      tag: host.journald
+      read_from_tail: false
+
+    - name: tail
+      tag: docker_logs
+      path: /mnt/secure/containers/*/*.log
+      path_key: filepath
+      skip_empty_lines: true
+      docker_mode: true
+      read_from_head: true
+
+  filters:
+    - name: grep
+      match: "host.journald"
+      regex: _SYSTEMD_UNIT secret-vm
+
+  outputs:
+    - name: http
+      match: "*"
+      host: "${SECRET_VM_LFWD_HOST}"
+      port: ${SECRET_VM_LFWD_PORT}
+      uri: "${SECRET_VM_LFWD_URI:-/insert/jsonline?_stream_fields=stream&_msg_field=MESSAGE&_time_field=date}"
+      format: json_lines
+      json_date_key: time
+EOF
+
+    if [ -n "${SECRET_VM_LFWD_TLS}" ]; then
+      cat >> "/etc/fluent-bit.yaml" << EOF
+      tls: on
+      tls.verify: true
+EOF
+    fi
+
+    if [ -n "${SECRET_VM_LFWD_HTTP_USER}" ] && [ -n "${SECRET_VM_LFWD_HTTP_PASSWD}" ]; then
+      cat >> "/etc/fluent-bit.yaml" << EOF
+      http_user: ${SECRET_VM_LFWD_HTTP_USER}
+      http_passwd: ${SECRET_VM_LFWD_HTTP_PASSWD}
+EOF
+    fi
+
+    fluent-bit -c /etc/fluent-bit.yaml -q -d
+
+    echo "Setting up fluent-bit: Done."
 }
