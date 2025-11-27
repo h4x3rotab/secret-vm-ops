@@ -126,19 +126,6 @@ generate_cert() {
     
     echo "CNAME Challenge: $challenge_p1 | $challenge_p2"
 
-    for i in $(seq 1 5); do
-        echo "Checking verification status... Retry #$i"
-        local status_response=$(curl -s https://api.zerossl.com/certificates/$cert_id/status?access_key=$ZEROSSL_API_KEY)
-        [ $(echo $status_response | jq -r '.validation_completed') == 1 ] && break
-        sleep 2
-    done
-
-    if [ $(echo $status_response | jq -r '.validation_completed') == 0 ]; then
-        echo "ERROR: Certificate validation failed"
-        generate_cert_cleanup $temp_dir $sld $challenge_p1
-        return 1
-    fi
-
     for i in $(seq 1 60); do
         echo "Checking certificates status... Retry #$i"
         curl -s -X POST https://api.zerossl.com/certificates/$cert_id/challenges?access_key=$ZEROSSL_API_KEY -d validation_method=CNAME_CSR_HASH > /dev/null

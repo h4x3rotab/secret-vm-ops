@@ -5,6 +5,30 @@ source secret-vm-keygen.sh
 source secret-vm-generate-cert.sh
 source utils.sh
 
+setup_gkms_keyfile() {
+    if [ "$KMS" != "GKMS" ]; then
+        return 0
+    fi
+
+    if [ -e "$GKMS_KEY_FILE" ]; then
+        return 0
+    fi
+
+    if [ -z "$GKMS_KEY" ]; then
+        echo "'gkms_key' is missing from secret-vm.json"
+        return 1
+    fi
+
+    echo "Creating GKMS keyfile at $GKMS_KEY_FILE..."
+    echo "$GKMS_KEY" > "$GKMS_KEY_FILE"
+    if [ $? -ne 0 ]; then
+        echo "Failed to write GKMS keyfile"
+        return 1
+    fi
+    chmod 400 "$GKMS_KEY_FILE" # Secure permissions
+    return 0
+}
+
 setup_env() {
     echo "Setting up env..."
 
@@ -102,65 +126,114 @@ setup_docker() {
         KMS_FLAGS+=(--password "$cfg_vm_password")
     fi
 
-    # Query KMS for encrypted environment variables
-    # If service_id is present in CONFIG_FILE, use service-scoped env; otherwise use image-scoped env
-    local configured_service_id
-    configured_service_id=$(jq -r '.service_id // empty' "$CONFIG_FILE")
-
-    local kms_env_json
-    if [ -n "$configured_service_id" ] && [ "$configured_service_id" != "null" ]; then
-        echo "Using service_id=$configured_service_id to fetch env secrets"
-        kms_env_json=$(kms-query "${KMS_FLAGS[@]}" get_env_by_service "$configured_service_id" "$QUOTE" "$COLLATERAL")
-    else
-        echo "No service_id in config; fetching env secrets by image attestation"
-        kms_env_json=$(kms-query "${KMS_FLAGS[@]}" get_env_by_image "$QUOTE" "$COLLATERAL")
+    if [ "$KMS" = "GKMS" ]; then
+        if ! setup_gkms_keyfile; then
+            echo "Failed to setup GKMS keyfile. Aborting docker setup."
+            return 1
+        fi
     fi
 
-    local encrypted=$(echo "$kms_env_json" | jq -r '.encrypted_secrets_plaintext // empty')
-    local pubkey=$(echo "$kms_env_json"  | jq -r '.encryption_pub_key       // empty')
+    if [ "$KMS" = "GKMS" ]; then
+        echo "Using GKMS to fetch env secrets..."
+        local gkms_env_payload
+        gkms_env_payload=$(gkms-guest -key "$GKMS_KEY_FILE" -vm-uid "$VM_UID" -secret SECRET_VM_ENV 2>&1)
 
-    # Attempt to decrypt and write to .env
-    if test_valid_hex_data "encrypted" && test_valid_hex_data "pubkey"; then
-        local hex_payload=$(crypt-tool decrypt -s "$SEED" -d "$encrypted" -p "$pubkey")
-        if test_valid_hex_data "hex_payload"; then
-            # Convert hex string to binary data
-            local escaped=$(echo "$hex_payload" | sed 's/../\\x&/g')
-            printf '%b' "$escaped" > .env
+        if [[ "$gkms_env_payload" == *"Failed to get secret"* ]]; then
+            echo "GKMS error: $gkms_env_payload"
+            rm -f .env
+        elif [ -z "$gkms_env_payload" ]; then
+            echo "No environment variables provided"
+            rm -f .env
         else
-            echo "Failed to decrypt environment variables"
+            echo "$gkms_env_payload" > .env
         fi
     else
-        echo "No environment variables provided"
-        rm -f .env
-    fi
+        echo "Using contract-based KMS to fetch env secrets..."
+        # If service_id is present in CONFIG_FILE, use service-scoped env; otherwise use image-scoped env
+        local configured_service_id
+        configured_service_id=$(jq -r '.service_id // empty' "$CONFIG_FILE")
 
-    # Query KMS for docker credentials
-    local kms_docker_credentials_json=$(kms-query get_docker_credentials_by_image "$QUOTE" "$COLLATERAL")
-    local encrypted_username=$(echo "$kms_docker_credentials_json" | jq -r '.encrypted_username // empty')
-    local encrypted_password=$(echo "$kms_docker_credentials_json" | jq -r '.encrypted_password // empty')
-    local pubkey=$(echo "$kms_docker_credentials_json"  | jq -r '.encryption_pub_key       // empty')
+        local kms_env_json
+        if [ -n "$configured_service_id" ] && [ "$configured_service_id" != "null" ]; then
+            echo "Using service_id=$configured_service_id to fetch env secrets"
+            kms_env_json=$(kms-query "${KMS_FLAGS[@]}" get_env_by_service "$configured_service_id" "$QUOTE" "$COLLATERAL")
+        else
+            echo "No service_id in config; fetching env secrets by image attestation"
+            kms_env_json=$(kms-query "${KMS_FLAGS[@]}" get_env_by_image "$QUOTE" "$COLLATERAL")
+        fi
 
-    if test_valid_hex_data "encrypted_username" && test_valid_hex_data "pubkey" && test_valid_hex_data "encrypted_password"; then
-        local hex_username=$(crypt-tool decrypt -s "$SEED" -d "$encrypted_username" -p "$pubkey")
-        local hex_password=$(crypt-tool decrypt -s "$SEED" -d "$encrypted_password" -p "$pubkey")
-        if test_valid_hex_data "hex_username" && test_valid_hex_data "hex_password"; then
-            # Convert hex string to binary data
-            local escaped_username=$(echo "$hex_username" | sed 's/../\\x&/g')
-            local escaped_password=$(echo "$hex_password" | sed 's/../\\x&/g')
-            local docker_username=$(printf '%b' "$escaped_username")
-            local docker_password=$(printf '%b' "$escaped_password")
+        local encrypted=$(echo "$kms_env_json" | jq -r '.encrypted_secrets_plaintext // empty')
+        local pubkey=$(echo "$kms_env_json"  | jq -r '.encryption_pub_key       // empty')
 
-            echo "Trying to log in to docker registry $DOCKER_REGISTRY..."
-            if ! (echo "$docker_password" | docker login --username "$docker_username" --password-stdin $DOCKER_REGISTRY); then
-                echo "Trying to log in to docker registry $DOCKER_REGISTRY: Failed"
+        # Attempt to decrypt and write to .env
+        if test_valid_hex_data "encrypted" && test_valid_hex_data "pubkey"; then
+            local hex_payload=$(crypt-tool decrypt -s "$SEED" -d "$encrypted" -p "$pubkey")
+            if test_valid_hex_data "hex_payload"; then
+                # Convert hex string to binary data
+                local escaped=$(echo "$hex_payload" | sed 's/../\\x&/g')
+                printf '%b' "$escaped" > .env
             else
-                echo "Trying to log in to docker registry $DOCKER_REGISTRY: Done"
+                echo "Failed to decrypt environment variables"
             fi
         else
-            echo "Failed to decrypt docker credentials"
+            echo "No environment variables provided"
+            rm -f .env
+        fi
+    fi
+
+    if [ "$KMS" = "GKMS" ]; then
+        echo "Using GKMS to fetch docker credentials..."
+        local gkms_docker_payload
+        gkms_docker_payload=$(gkms-guest -key "$GKMS_KEY_FILE" -vm-uid "$VM_UID" -secret SECRET_VM_DOCKER_CREDENTIALS 2>&1)
+
+        if [[ "$gkms_docker_payload" == *"Failed to get secret"* ]]; then
+            echo "GKMS error: $gkms_docker_payload"
+        elif [ -z "$gkms_docker_payload" ]; then
+            echo "No docker credentials provided"
+        else
+            local docker_username=$(echo "$gkms_docker_payload" | jq -r '.username // empty')
+            local docker_password=$(echo "$gkms_docker_payload" | jq -r '.password // empty')
+
+            if [ -n "$docker_username" ] && [ -n "$docker_password" ]; then
+                echo "Trying to log in to docker registry $DOCKER_REGISTRY..."
+                if ! (echo "$docker_password" | docker login --username "$docker_username" --password-stdin $DOCKER_REGISTRY); then
+                    echo "Trying to log in to docker registry $DOCKER_REGISTRY: Failed"
+                else
+                    echo "Trying to log in to docker registry $DOCKER_REGISTRY: Done"
+                fi
+            else
+                echo "Failed to parse docker credentials from GKMS (expected JSON)"
+            fi
         fi
     else
-        echo "No docker credentials provided"
+        echo "Using contract-based KMS to fetch docker credentials..."
+        local kms_docker_credentials_json=$(kms-query get_docker_credentials_by_image "$QUOTE" "$COLLATERAL")
+        local encrypted_username=$(echo "$kms_docker_credentials_json" | jq -r '.encrypted_username // empty')
+        local encrypted_password=$(echo "$kms_docker_credentials_json" | jq -r '.encrypted_password // empty')
+        local pubkey=$(echo "$kms_docker_credentials_json"  | jq -r '.encryption_pub_key       // empty')
+
+        if test_valid_hex_data "encrypted_username" && test_valid_hex_data "pubkey" && test_valid_hex_data "encrypted_password"; then
+            local hex_username=$(crypt-tool decrypt -s "$SEED" -d "$encrypted_username" -p "$pubkey")
+            local hex_password=$(crypt-tool decrypt -s "$SEED" -d "$encrypted_password" -p "$pubkey")
+            if test_valid_hex_data "hex_username" && test_valid_hex_data "hex_password"; then
+                # Convert hex string to binary data
+                local escaped_username=$(echo "$hex_username" | sed 's/../\\x&/g')
+                local escaped_password=$(echo "$hex_password" | sed 's/../\\x&/g')
+                local docker_username=$(printf '%b' "$escaped_username")
+                local docker_password=$(printf '%b' "$escaped_password")
+
+                echo "Trying to log in to docker registry $DOCKER_REGISTRY..."
+                if ! (echo "$docker_password" | docker login --username "$docker_username" --password-stdin $DOCKER_REGISTRY); then
+                    echo "Trying to log in to docker registry $DOCKER_REGISTRY: Failed"
+                else
+                    echo "Trying to log in to docker registry $DOCKER_REGISTRY: Done"
+                fi
+            else
+                echo "Failed to decrypt docker credentials"
+            fi
+        else
+            echo "No docker credentials provided"
+        fi
     fi
 
     cp $CONFIG_DIR/docker-files.tar . && tar xvf ./docker-files.tar || true
@@ -203,6 +276,8 @@ write_system_info() {
         { env: $env }
         + ( if has("service_id")   then { service_id: .service_id }   else {} end )
         + ( if has("private_mode") then { private_mode: .private_mode } else {} end )
+        + ( if has("secretvm_dev_token") then { secretvm_dev_token: .secretvm_dev_token } else {} end )
+        + ( if has("endpoints_mask")     then { endpoints_mask: .endpoints_mask }         else {} end )
     ' "$CONFIG_FILE" > "$out"; then
         echo "system_info.json written to $out"
     else
@@ -249,6 +324,26 @@ safe_remove_outdated() {
 get_master_secret() {
     echo "Getting master key..."
 
+    if [ "$KMS" = "GKMS" ]; then
+        echo "Using GKMS to fetch master secret..."
+        if ! setup_gkms_keyfile; then
+            G_ERROR="Failed to set up GKMS keyfile"
+            return 1
+        fi
+
+        MASTER_SECRET=$(gkms-guest -key "$GKMS_KEY_FILE" -vm-uid "$VM_UID" -secret SECRET_VM_PASSPHRASE 2>&1)
+        
+        if [[ "$MASTER_SECRET" == *"Failed to get secret"* ]]; then
+            G_ERROR="GKMS error: $MASTER_SECRET"
+            return 1
+        fi
+
+        echo "Getting master key: Done."
+        return 0
+    fi
+    
+    echo "Using contract-based KMS to fetch master secret..."
+
     # Read optional service ID from configuration
     local configured_service_id
     configured_service_id=$(jq -r '.service_id // empty' "$CONFIG_FILE")
@@ -293,9 +388,9 @@ get_master_secret() {
     if ! test_valid_hex_data "encrypted_secret"; then
         # If we have a KMS-provided error message, show it
         if [ -n "$error_message" ]; then
-            echo "KMS error: $error_message"
+            G_ERROR="KMS error: $error_message"
         else
-            echo "Failed to retrieve encrypted_secret from KMS response"
+            G_ERROR="Failed to retrieve encrypted_secret from KMS response"
         fi
         return 1
     fi
@@ -305,9 +400,9 @@ get_master_secret() {
     encryption_pubkey=$(echo "$kms_res" | jq -r '.encryption_pub_key // empty')
     if ! test_valid_hex_data "encryption_pubkey"; then
         if [ -n "$error_message" ]; then
-            echo "KMS error: $error_message"
+            G_ERROR="KMS error: $error_message"
         else
-            echo "Failed to retrieve encryption_pubkey from KMS response"
+            G_ERROR="Failed to retrieve encryption_pubkey from KMS response"
         fi
         return 1
     fi
@@ -318,7 +413,7 @@ get_master_secret() {
         -d "$encrypted_secret" \
         -p "$encryption_pubkey")
     if ! test_valid_hex_data "MASTER_SECRET"; then
-        echo "Decryption of master secret failed"
+        G_ERROR="Decryption of master secret failed"
         return 1
     fi
 
@@ -498,7 +593,7 @@ EOF
 
     echo "Registering quote in automata..."
     local response=$(
-        curl ${AUTOMATA_ENDPOINT}/${AUTOMATA_API_KEY} \
+        curl -s ${AUTOMATA_ENDPOINT}/${AUTOMATA_API_KEY} \
             -H 'Content-Type: application/json' \
             -d "{\"id\": 1,\"jsonrpc\": \"2.0\",\"method\": \"tee_verifyQuote\",\"params\": [\"0x$QUOTE\"]}"
     )
@@ -516,6 +611,49 @@ EOF
         echo "ERROR: Automata Attestation Response is empty"
         echo "Registering quote in automata: Failed."
     fi
+
+    echo "Registering quote in zkVerify..."
+    local response=$(cat $PATH_ATTESTATION_TDX | tr -d '\n' | jq -R -s '{"quote": .}' | curl -s -X POST ${ZKVERIFY_ENDPOINT}/prove -d @- -H "Content-Type: application/json")
+    if [ -n "$response" ]; then
+        local taskId=$(echo $response | jq -r '.task_id')
+        if [ "$taskId" == "null" ]; then
+            local status=$(echo $response | jq -r '.status')
+            if [[ "$status" == "Completed" ]]; then
+                local txHash=$(echo $status_response | jq -r '.data.tx_hash')
+                echo "zkVerify TX Hash: $txHash"
+                echo "Registering quote in zkVerify: Done."
+            else
+                echo "ERROR: Unexpected error."
+                echo "Registering quote in zkVerify: Failed."
+            fi
+        else
+            echo "zkVerify Task ID: $taskId"
+            for i in $(seq 1 60); do
+                echo -n "$i: Verification status: "
+                local status_response=$(curl -s https://tee-verify.zkverify.io/status/$taskId)
+                local status=$(echo $status_response | jq -r '.status')
+                echo "$status"
+                if [[ "$status" == "Completed" ]]; then
+                    local txHash=$(echo $status_response | jq -r '.data.tx_hash')
+                    echo "zkVerify TX Hash: $txHash"
+                    echo "Registering quote in zkVerify: Done."
+                    break
+                else 
+                    if [[ "$status" == "Failed" ]]; then
+                        local error=$(echo $status_response | jq -r '.data.error')
+                        echo "Registering quote in zkVerify failed: $error"
+                        break
+                    fi
+                fi
+                sleep 10
+            done
+        fi
+    else
+        echo "ERROR: zkVerify Response is empty"
+        echo "Registering quote in zkVerify: Failed."
+    fi
+
+    setup_fluentbit
 
     umount $CONFIG_DIR
 
@@ -584,4 +722,75 @@ renew_certificates() {
 
     generate_attestation $CERT_PATH
     echo "Renewing certificates: Done"
+}
+
+setup_fluentbit() {
+    echo "Setting up fluent-bit..."
+    if [ -f "${DOCKER_WD}/.env" ]; then
+      set -a
+      source "${DOCKER_WD}/.env"
+      set +a
+    else
+      echo "ERROR: .env file not found, skipping fluent-bit setup"
+      return
+    fi
+
+    if [ -z "${SECRET_VM_LFWD_HOST}" ] || [ -z "${SECRET_VM_LFWD_PORT}" ]; then
+      echo "ERROR: Mandatory variables SECRET_VM_LFWD_HOST and SECRET_VM_LFWD_PORT are not set, skipping fluent-bit setup"
+      return
+    fi
+
+    echo "Generating fluent-bit.yaml..."
+
+    cat > "/etc/fluent-bit.yaml" << EOF
+service:
+  flush: 5
+  log_level: info
+
+pipeline:
+  inputs:
+    - name: systemd
+      tag: host.journald
+      read_from_tail: false
+
+    - name: tail
+      tag: docker_logs
+      path: /mnt/secure/containers/*/*.log
+      path_key: filepath
+      skip_empty_lines: true
+      docker_mode: true
+      read_from_head: true
+
+  filters:
+    - name: grep
+      match: "host.journald"
+      regex: _SYSTEMD_UNIT secret-vm
+
+  outputs:
+    - name: http
+      match: "*"
+      host: "${SECRET_VM_LFWD_HOST}"
+      port: ${SECRET_VM_LFWD_PORT}
+      uri: "${SECRET_VM_LFWD_URI:-/insert/jsonline?_stream_fields=stream&_msg_field=MESSAGE&_time_field=date}"
+      format: json_lines
+      json_date_key: time
+EOF
+
+    if [ -n "${SECRET_VM_LFWD_TLS}" ]; then
+      cat >> "/etc/fluent-bit.yaml" << EOF
+      tls: on
+      tls.verify: true
+EOF
+    fi
+
+    if [ -n "${SECRET_VM_LFWD_HTTP_USER}" ] && [ -n "${SECRET_VM_LFWD_HTTP_PASSWD}" ]; then
+      cat >> "/etc/fluent-bit.yaml" << EOF
+      http_user: ${SECRET_VM_LFWD_HTTP_USER}
+      http_passwd: ${SECRET_VM_LFWD_HTTP_PASSWD}
+EOF
+    fi
+
+    fluent-bit -c /etc/fluent-bit.yaml -q -d
+
+    echo "Setting up fluent-bit: Done."
 }

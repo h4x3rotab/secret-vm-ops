@@ -15,6 +15,8 @@ POWERDNS_CREDENTIALS=$(jq -r '.powerdns_credentials' $CONFIG_FILE)
 AUTOMATA_API_KEY=$(jq -r '.automata_api_key' $CONFIG_FILE)
 AUTOMATA_ENDPOINT=$(jq -r '.automata_endpoint' $CONFIG_FILE)
 
+ZKVERIFY_ENDPOINT=$(jq -r '.zkverify_endpoint' $CONFIG_FILE)
+
 DOCKER_REGISTRY=$(jq -r '.docker_registry // empty' $CONFIG_FILE)
 
 SECRET_FS_PERSISTENT=$(jq -r '.secret_fs_persistent' $CONFIG_FILE)
@@ -29,6 +31,11 @@ DOMAIN_NAME=$(jq -r '.domain_name' $CONFIG_FILE)
 
 # Read the VM unique identifier from configuration
 VM_UID=$(jq -r '.vm_uid' $CONFIG_FILE)
+
+# KMS configuration
+KMS=$(jq -r '.KMS // "contract"' $CONFIG_FILE) # Default to 'contract'
+GKMS_KEY=$(jq -r '.gkms_key // empty' $CONFIG_FILE)
+GKMS_KEY_FILE=/tmp/gkms_key.json
 
 PATH_ATTESTATION_TDX=$SECRET_FS_MOUNT_POINT/tdx_attestation.txt
 PATH_ATTESTATION_GPU_1=$SECRET_FS_MOUNT_POINT/gpu_attestation.txt
