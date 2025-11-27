@@ -40,7 +40,9 @@ generate_keypairs() {
             fi
             return 1
         fi
-        local quote=$(attest-tool attest $docker_public_key_hex)
+        snpguest report report.bin <(generate_amd_report_data $docker_public_key_hex)
+        local quote=$(bin_file_to_hex_string report.bin)
+        rm report.bin
         if ! test_valid_hex_data "quote"; then
             return 1
         fi

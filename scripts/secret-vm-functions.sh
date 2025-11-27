@@ -54,16 +54,13 @@ setup_env() {
     # Combine pubkey and VM_UID into report data
     local report_data="${pubkey}${VM_UID}"
 
-    # Obtain TDX attestation using the combined report_data
-    QUOTE=$(attest-tool attest "$report_data")
+    snpguest report report.bin <(generate_amd_report_data $report_data)
+
+    QUOTE=$(bin_file_to_hex_string report.bin)
     if ! test_valid_hex_data "QUOTE"; then
         return 1
     fi
 
-    COLLATERAL=$(curl -s -X POST https://pccs.scrtlabs.com/dcap-tools/quote-parse -H "Content-Type: application/json" -d "{\"quote\": \"$QUOTE\"}" | jq -r '.collateral')
-    if ! test_valid_hex_data "COLLATERAL"; then
-        return 1
-    fi
     echo "Setting up env: Done."
 }
 
@@ -295,6 +292,9 @@ setup_secret_fs() {
             return 1
         fi
     else
+        # TODO: add support to KMS
+        echo "Not supported"
+        exit 1
         if get_master_secret; then
             local password=$MASTER_SECRET
             echo "$MASTER_SECRET" > $SECRET_FS_MOUNT_POINT/master_secret.txt
@@ -306,7 +306,6 @@ setup_secret_fs() {
 
     mount_secret_fs $password $SECRET_FS_DEVICE
     safe_remove_outdated
-    attest-tool report > $SECRET_FS_MOUNT_POINT/self_report.txt
 
     # Write system_info.json file
     write_system_info
@@ -317,7 +316,7 @@ setup_secret_fs() {
 safe_remove_outdated() {
     rm -f $PATH_ATTESTATION_GPU_1
     rm -f $PATH_ATTESTATION_GPU_2
-    rm -f $PATH_ATTESTATION_TDX
+    rm -f $PATH_ATTESTATION_SNP
 }
 
 # Get the master secret from kms contract, based on our attestation
@@ -539,13 +538,16 @@ generate_attestation() {
         return 1
     fi
 
-    local quote=$(attest-tool attest $report_data)
+    snpguest report report.bin <(generate_amd_report_data $report_data)
+    snpguest display report report.bin > $SECRET_FS_MOUNT_POINT/self_report.txt
+
+    local quote=$(bin_file_to_hex_string report.bin)
     if ! test_valid_hex_data "quote"; then
         return 1
     fi
 
-    echo $quote > $PATH_ATTESTATION_TDX
-    echo "TDX attestation done"
+    echo $quote > $PATH_ATTESTATION_SNP
+    echo "SNP attestation done"
 
     return 0
 }
@@ -613,7 +615,7 @@ EOF
     fi
 
     echo "Registering quote in zkVerify..."
-    local response=$(cat $PATH_ATTESTATION_TDX | tr -d '\n' | jq -R -s '{"quote": .}' | curl -s -X POST ${ZKVERIFY_ENDPOINT}/prove -d @- -H "Content-Type: application/json")
+    local response=$(cat $PATH_ATTESTATION_SNP | tr -d '\n' | jq -R -s '{"quote": .}' | curl -s -X POST ${ZKVERIFY_ENDPOINT}/prove -d @- -H "Content-Type: application/json")
     if [ -n "$response" ]; then
         local taskId=$(echo $response | jq -r '.task_id')
         if [ "$taskId" == "null" ]; then

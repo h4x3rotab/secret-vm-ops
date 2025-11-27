@@ -17,3 +17,23 @@ test_valid_hex_data()
         return 1
     fi
 }
+
+generate_amd_report_data()
+{
+    local report_data="$1"
+    hex_string_to_bin_file $report_data /tmp/request-data.bin
+    truncate -s 64 /tmp/request-data.bin
+    cat /tmp/request-data.bin
+    rm /tmp/request-data.bin
+}
+
+bin_file_to_hex_string() {
+    local filename="$1" 
+    echo $(od -t x1 -An -v $filename | tr -d '\n ')
+}
+
+hex_string_to_bin_file() {
+    local hex_string="$1" 
+    local dest_filename="$2"
+    printf "$(echo $hex_string | sed 's/../\\x&/g')" > $2
+}
