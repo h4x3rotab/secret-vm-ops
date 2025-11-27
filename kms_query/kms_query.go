@@ -35,6 +35,7 @@ var hkdfSalt = []byte{
 
 // Hardcoded default endpoints
 var defaultEndpoints = []string{
+	"https://lcd.secret.adrius.starshell.net",
 	"https://lcd.secret.tactus.starshell.net",
 	"https://binance-lcd-v3.scrtlabs.com/",
 	"https://1rpc.io/scrt-lcd",
