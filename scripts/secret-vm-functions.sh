@@ -236,7 +236,7 @@ setup_docker() {
     fi
 
 
-    cp $CONFIG_DIR/docker-files.tar . && tar xkvf ./docker-files.tar || true
+    cp $CONFIG_DIR/docker-files.tar . && tar xkvf ./docker-files.tar 2>/dev/null || true
     popd
 
     # duplicate usr/.env to docker_wd to support env variables in docker-compose.yaml
@@ -591,66 +591,70 @@ EOF
     systemctl restart secret-vm-attest-rest
     echo "Switching REST server to HTTPS: Done."
 
-    echo "Registering quote in automata..."
-    local response=$(
-        curl -s ${AUTOMATA_ENDPOINT}/${AUTOMATA_API_KEY} \
-            -H 'Content-Type: application/json' \
-            -d "{\"id\": 1,\"jsonrpc\": \"2.0\",\"method\": \"tee_verifyQuote\",\"params\": [\"0x$QUOTE\"]}"
-    )
-    if [ -n "$response" ]; then
-        local txHash=$(echo $response | jq -r '.result.txHash')
-        if [ "$txHash" == "null" ]; then
-            echo "ERROR: Automata Attestation TX Hash is null"
-            echo $response | jq '.error'
-            echo "Registering quote in automata: Failed."
-        else
-            echo "Automata Attestation TX Hash: $txHash"
-            echo "Registering quote in automata: Done."
-        fi
-    else
-        echo "ERROR: Automata Attestation Response is empty"
-        echo "Registering quote in automata: Failed."
-    fi
-
-    echo "Registering quote in zkVerify..."
-    local response=$(cat $PATH_ATTESTATION_TDX | tr -d '\n' | jq -R -s '{"quote": .}' | curl -s -X POST ${ZKVERIFY_ENDPOINT}/prove -d @- -H "Content-Type: application/json")
-    if [ -n "$response" ]; then
-        local taskId=$(echo $response | jq -r '.task_id')
-        if [ "$taskId" == "null" ]; then
-            local status=$(echo $response | jq -r '.status')
-            if [[ "$status" == "Completed" ]]; then
-                local txHash=$(echo $status_response | jq -r '.data.tx_hash')
-                echo "zkVerify TX Hash: $txHash"
-                echo "Registering quote in zkVerify: Done."
+    if [ "${AUTOMATA_ENDPOINT}" != "" -a "${AUTOMATA_API_KEY}" != "" ]; then
+        echo "Registering quote in automata..."
+        local response=$(
+            curl -s ${AUTOMATA_ENDPOINT}/${AUTOMATA_API_KEY} \
+                -H 'Content-Type: application/json' \
+                -d "{\"id\": 1,\"jsonrpc\": \"2.0\",\"method\": \"tee_verifyQuote\",\"params\": [\"0x$QUOTE\"]}"
+        )
+        if [ -n "$response" ]; then
+            local txHash=$(echo $response | jq -r '.result.txHash')
+            if [ "$txHash" == "null" ]; then
+                echo "ERROR: Automata Attestation TX Hash is null"
+                echo $response | jq '.error'
+                echo "Registering quote in automata: Failed."
             else
-                echo "ERROR: Unexpected error."
-                echo "Registering quote in zkVerify: Failed."
+                echo "Automata Attestation TX Hash: $txHash"
+                echo "Registering quote in automata: Done."
             fi
         else
-            echo "zkVerify Task ID: $taskId"
-            for i in $(seq 1 60); do
-                echo -n "$i: Verification status: "
-                local status_response=$(curl -s https://tee-verify.zkverify.io/status/$taskId)
-                local status=$(echo $status_response | jq -r '.status')
-                echo "$status"
+            echo "ERROR: Automata Attestation Response is empty"
+            echo "Registering quote in automata: Failed."
+        fi
+    fi
+
+    if [ "${ZKVERIFY_ENDPOINT}" != "" ]; then
+        echo "Registering quote in zkVerify..."
+        local response=$(cat $PATH_ATTESTATION_TDX | tr -d '\n' | jq -R -s '{"quote": .}' | curl -s -X POST ${ZKVERIFY_ENDPOINT}/prove -d @- -H "Content-Type: application/json")
+        if [ -n "$response" ]; then
+            local taskId=$(echo $response | jq -r '.task_id')
+            if [ "$taskId" == "null" ]; then
+                local status=$(echo $response | jq -r '.status')
                 if [[ "$status" == "Completed" ]]; then
                     local txHash=$(echo $status_response | jq -r '.data.tx_hash')
                     echo "zkVerify TX Hash: $txHash"
                     echo "Registering quote in zkVerify: Done."
-                    break
-                else 
-                    if [[ "$status" == "Failed" ]]; then
-                        local error=$(echo $status_response | jq -r '.data.error')
-                        echo "Registering quote in zkVerify failed: $error"
-                        break
-                    fi
+                else
+                    echo "ERROR: Unexpected error."
+                    echo "Registering quote in zkVerify: Failed."
                 fi
-                sleep 10
-            done
+            else
+                echo "zkVerify Task ID: $taskId"
+                for i in $(seq 1 60); do
+                    echo -n "$i: Verification status: "
+                    local status_response=$(curl -s https://tee-verify.zkverify.io/status/$taskId)
+                    local status=$(echo $status_response | jq -r '.status')
+                    echo "$status"
+                    if [[ "$status" == "Completed" ]]; then
+                        local txHash=$(echo $status_response | jq -r '.data.tx_hash')
+                        echo "zkVerify TX Hash: $txHash"
+                        echo "Registering quote in zkVerify: Done."
+                        break
+                    else 
+                        if [[ "$status" == "Failed" ]]; then
+                            local error=$(echo $status_response | jq -r '.data.error')
+                            echo "Registering quote in zkVerify failed: $error"
+                            break
+                        fi
+                    fi
+                    sleep 10
+                done
+            fi
+        else
+            echo "ERROR: zkVerify Response is empty"
+            echo "Registering quote in zkVerify: Failed."
         fi
-    else
-        echo "ERROR: zkVerify Response is empty"
-        echo "Registering quote in zkVerify: Failed."
     fi
 
     setup_fluentbit
@@ -731,12 +735,12 @@ setup_fluentbit() {
       source "${DOCKER_WD}/.env"
       set +a
     else
-      echo "ERROR: .env file not found, skipping fluent-bit setup"
+      echo ".env file not found, skipping fluent-bit setup"
       return
     fi
 
     if [ -z "${SECRET_VM_LFWD_HOST}" ] || [ -z "${SECRET_VM_LFWD_PORT}" ]; then
-      echo "ERROR: Mandatory variables SECRET_VM_LFWD_HOST and SECRET_VM_LFWD_PORT are not set, skipping fluent-bit setup"
+      echo "Mandatory variables SECRET_VM_LFWD_HOST and SECRET_VM_LFWD_PORT are not set, skipping fluent-bit setup"
       return
     fi
 
