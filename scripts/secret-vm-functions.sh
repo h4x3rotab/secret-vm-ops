@@ -236,12 +236,12 @@ setup_docker() {
     fi
 
 
-    cp $CONFIG_DIR/docker-files.tar . && tar xkvf ./docker-files.tar 2>/dev/null || true
+    cp $CONFIG_DIR/docker-files.tar . 2>/dev/null && tar xkvf ./docker-files.tar 2>/dev/null || true
     popd
 
     # duplicate usr/.env to docker_wd to support env variables in docker-compose.yaml
     rm -f .env
-    cp usr/.env . || true
+    cp usr/.env . 2>/dev/null || true
 
     popd
 
@@ -658,6 +658,12 @@ EOF
     fi
 
     setup_fluentbit
+
+    if [ "${GENERATE_APP_CERT}" == "true" ]; then
+        if [ ! -e $APP_CERT_PATH ]; then
+            generate_cert $APP_CERT_NAME $APP_CERT_DIR $DOMAIN_NAME
+        fi
+    fi
 
     umount $CONFIG_DIR
 
