@@ -19,10 +19,16 @@ ZKVERIFY_ENDPOINT=$(jq -r '.zkverify_endpoint' $CONFIG_FILE)
 
 DOCKER_REGISTRY=$(jq -r '.docker_registry // empty' $CONFIG_FILE)
 
+GENERATE_APP_CERT=$(jq -r '.generate_app_cert // empty' $CONFIG_FILE)
+
 SECRET_FS_PERSISTENT=$(jq -r '.secret_fs_persistent' $CONFIG_FILE)
 SECRET_FS_MOUNT_POINT=/mnt/secure
 SECRET_FS_DEVICE=/dev/sda
 DOCKER_WD=$SECRET_FS_MOUNT_POINT/docker_wd
+
+APP_CERT_DIR=$SECRET_FS_MOUNT_POINT/app_cert
+APP_CERT_NAME=secret_vm_app
+APP_CERT_PATH=$APP_CERT_DIR/"$APP_CERT_NAME"_cert.pem
 
 CERT_DIR=$SECRET_FS_MOUNT_POINT/cert
 CERT_NAME=secret_vm
