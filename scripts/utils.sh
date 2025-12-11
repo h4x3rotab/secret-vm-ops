@@ -32,6 +32,11 @@ bin_file_to_hex_string() {
     echo $(od -t x1 -An -v $filename | tr -d '\n ')
 }
 
+bin_file_to_b64_string() {
+    local filename="$1" 
+    cat $filename | base64
+}
+
 hex_string_to_bin_file() {
     local hex_string="$1" 
     local dest_filename="$2"

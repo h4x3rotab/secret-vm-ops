@@ -56,7 +56,7 @@ setup_env() {
 
     snpguest report report.bin <(generate_amd_report_data $report_data)
 
-    QUOTE=$(bin_file_to_hex_string report.bin)
+    QUOTE=$(bin_file_to_b64_string report.bin)
     if ! test_valid_hex_data "QUOTE"; then
         return 1
     fi
@@ -541,7 +541,7 @@ generate_attestation() {
     snpguest report report.bin <(generate_amd_report_data $report_data)
     snpguest display report report.bin > $SECRET_FS_MOUNT_POINT/self_report.txt
 
-    local quote=$(bin_file_to_hex_string report.bin)
+    local quote=$(bin_file_to_b64_string report.bin)
     if ! test_valid_hex_data "quote"; then
         return 1
     fi
