@@ -43,9 +43,6 @@ generate_keypairs() {
         snpguest report report.bin <(generate_amd_report_data $docker_public_key_hex)
         local quote=$(bin_file_to_b64_string report.bin)
         rm report.bin
-        if ! test_valid_hex_data "quote"; then
-            return 1
-        fi
         echo $quote > ${PATH_ATTESTATION_DOCKER_PREFIX}_${algorithm}.txt
 
         echo "Generating keypair for algorithm: $algorithm: Done"

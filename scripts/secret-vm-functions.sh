@@ -57,9 +57,6 @@ setup_env() {
     snpguest report report.bin <(generate_amd_report_data $report_data)
 
     QUOTE=$(bin_file_to_b64_string report.bin)
-    if ! test_valid_hex_data "QUOTE"; then
-        return 1
-    fi
 
     echo "Setting up env: Done."
 }
@@ -316,7 +313,7 @@ setup_secret_fs() {
 safe_remove_outdated() {
     rm -f $PATH_ATTESTATION_GPU_1
     rm -f $PATH_ATTESTATION_GPU_2
-    rm -f $PATH_ATTESTATION_SNP
+    rm -f $PATH_ATTESTATION_SEV
 }
 
 # Get the master secret from kms contract, based on our attestation
@@ -542,12 +539,8 @@ generate_attestation() {
     snpguest display report report.bin > $SECRET_FS_MOUNT_POINT/self_report.txt
 
     local quote=$(bin_file_to_b64_string report.bin)
-    if ! test_valid_hex_data "quote"; then
-        return 1
-    fi
-
-    echo $quote > $PATH_ATTESTATION_SNP
-    echo "SNP attestation done"
+    echo $quote > $PATH_ATTESTATION_SEV
+    echo "SEV attestation done"
 
     return 0
 }

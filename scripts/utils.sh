@@ -34,11 +34,17 @@ bin_file_to_hex_string() {
 
 bin_file_to_b64_string() {
     local filename="$1" 
-    cat $filename | base64
+    base64 -w 0 $filename
+}
+
+b64_string_to_bin_file() {
+    local b64_string="$1" 
+    local dest_filename="$2"
+    echo $b64_string | base64 -d > $dest_filename
 }
 
 hex_string_to_bin_file() {
     local hex_string="$1" 
     local dest_filename="$2"
-    printf "$(echo $hex_string | sed 's/../\\x&/g')" > $2
+    printf "$(echo $hex_string | sed 's/../\\x&/g')" > $dest_filename
 }

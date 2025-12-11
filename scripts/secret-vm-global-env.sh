@@ -43,7 +43,7 @@ KMS=$(jq -r '.KMS // "contract"' $CONFIG_FILE) # Default to 'contract'
 GKMS_KEY=$(jq -r '.gkms_key // empty' $CONFIG_FILE)
 GKMS_KEY_FILE=/tmp/gkms_key.json
 
-PATH_ATTESTATION_SNP=$SECRET_FS_MOUNT_POINT/snp_attestation.txt
+PATH_ATTESTATION_SEV=$SECRET_FS_MOUNT_POINT/sev_attestation.txt
 PATH_ATTESTATION_GPU_1=$SECRET_FS_MOUNT_POINT/gpu_attestation.txt
 PATH_ATTESTATION_GPU_2=$SECRET_FS_MOUNT_POINT/gpu_attestation_token.txt
 
