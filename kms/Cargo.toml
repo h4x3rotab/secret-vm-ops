@@ -1,0 +1,8 @@
+[package]
+name = "svm-kms"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+svm-common.workspace = true
+svm-attestation.workspace = true

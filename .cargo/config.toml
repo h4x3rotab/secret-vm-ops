@@ -1,0 +1,3 @@
+[env]
+AWS_LC_SYS_ALLOW_UNSUPPORTED_COMPILER = { value = "1", force = true }
+AWS_LC_SYS_CFLAGS = { value = "-fno-builtin-memcmp", force = true }
