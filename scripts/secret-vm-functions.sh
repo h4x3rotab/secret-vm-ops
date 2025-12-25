@@ -132,7 +132,7 @@ setup_docker() {
         gkms_env_payload=$(gkms-guest -key "$GKMS_KEY_FILE" -vm-uid "$VM_UID" -secret SECRET_VM_ENV 2>&1)
 
         if [[ "$gkms_env_payload" == *"Failed to get secret"* ]]; then
-            echo "GKMS error: $gkms_env_payload"
+            echo "No environment variables provided."
             rm -f .env
         elif [ -z "$gkms_env_payload" ]; then
             echo "No environment variables provided"
@@ -180,7 +180,7 @@ setup_docker() {
         gkms_docker_payload=$(gkms-guest -key "$GKMS_KEY_FILE" -vm-uid "$VM_UID" -secret SECRET_VM_DOCKER_CREDENTIALS 2>&1)
 
         if [[ "$gkms_docker_payload" == *"Failed to get secret"* ]]; then
-            echo "GKMS error: $gkms_docker_payload"
+            echo "No docker credentials provided."
         elif [ -z "$gkms_docker_payload" ]; then
             echo "No docker credentials provided"
         else
