@@ -42,6 +42,8 @@ VM_UID=$(jq -r '.vm_uid' $CONFIG_FILE)
 KMS=$(jq -r '.KMS // "contract"' $CONFIG_FILE) # Default to 'contract'
 GKMS_KEY=$(jq -r '.gkms_key // empty' $CONFIG_FILE)
 GKMS_KEY_FILE=/tmp/gkms_key.json
+DSTACK_KMS_URL=$(jq -r '.dstack_kms_url // empty' $CONFIG_FILE)
+DSTACK_ENV=$(jq -r '.dstack_env // empty' $CONFIG_FILE)
 
 PATH_ATTESTATION_TDX=$SECRET_FS_MOUNT_POINT/tdx_attestation.txt
 PATH_ATTESTATION_GPU_1=$SECRET_FS_MOUNT_POINT/gpu_attestation.txt
