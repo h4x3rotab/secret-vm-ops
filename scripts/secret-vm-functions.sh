@@ -545,6 +545,22 @@ generate_attestation() {
     fi
 
     echo $quote > $PATH_ATTESTATION_TDX
+
+    if [ "$TRUST_SERVER_URL" != "" ]; then
+        echo "Getting JWT token from trust server..."
+
+        local response=$(curl -X POST -s $TRUST_SERVER_URL/get_jwt \
+                              -H "Content-Type: application/json" \
+                              -d "{\"quote\":\"$quote\"}")
+        if [ "$(echo $response | jq -r '.error')" != "" ]; then
+            echo "$response"
+        else
+            local jwt=$(echo $response | jq -r '.jwt')
+            echo $jwt > $SECRET_FS_MOUNT_POINT/poc_jwt.txt 
+            echo "Success. Proof Of Cloud JWT Token: $jwt"
+        fi
+    fi
+
     echo "TDX attestation done"
 
     return 0
