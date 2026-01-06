@@ -23,7 +23,7 @@ import (
 
 // HTTP client with 30s timeout for all requests
 var httpClient = &http.Client{Timeout: 10 * time.Second}
-var httpClientFast = &http.Client{Timeout: 1 * time.Second}
+var httpClientFast = &http.Client{Timeout: 2 * time.Second}
 
 // HKDF salt used in key derivation
 var hkdfSalt = []byte{
@@ -35,9 +35,8 @@ var hkdfSalt = []byte{
 
 // Hardcoded default endpoints
 var defaultEndpoints = []string{
-	"https://lcd.secret.tactus.starshell.net",
-	"https://binance-lcd-v3.scrtlabs.com/",
-	"https://1rpc.io/scrt-lcd",
+	"https://rpc12.scrtlabs.com/",
+	"http://74.235.81.176:1317/",
 }
 
 // Final list of endpoints (defaults + CLI extras)
@@ -313,12 +312,21 @@ func toInterfaceSlice(b []byte) []interface{} {
 // isCmd returns whether the token is a supported subcommand
 func isCmd(s string) bool {
 	switch s {
+	// TDX commands
 	case "get_secret_key",
 		"get_env_by_service",
 		"get_env_by_image",
 		"get_secret_key_by_image",
 		"get_docker_credentials_by_image",
 		"list_image_filters":
+		return true
+	// AMD commands
+	case "get_secret_key_amd",
+		"get_env_by_service_amd",
+		"get_env_by_image_amd",
+		"get_secret_key_by_image_amd",
+		"get_docker_credentials_by_image_amd",
+		"list_image_filters_amd":
 		return true
 	default:
 		return false
@@ -395,12 +403,21 @@ func main() {
 	}
 	if cmdIdx == -1 {
 		fmt.Println("Usage:")
-		fmt.Println("  kms-query [<extra_endpoint>...] [--contract <addr>] [--password <pwd>] get_secret_key <service_id> <quoteHex> <collateralHex>")
-		fmt.Println("  kms-query [<extra_endpoint>...] [--contract <addr>] [--password <pwd>] get_env_by_service <service_id> <quoteHex> <collateralHex>")
-		fmt.Println("  kms-query [<extra_endpoint>...] [--contract <addr>] [--password <pwd>] get_env_by_image <quoteHex> <collateralHex>")
-		fmt.Println("  kms-query [<extra_endpoint>...] [--contract <addr>] [--password <pwd>] get_secret_key_by_image <quoteHex> <collateralHex>")
-		fmt.Println("  kms-query [<extra_endpoint>...] [--contract <addr>]                 get_docker_credentials_by_image <quoteHex> <collateralHex>")
-		fmt.Println("  kms-query [<extra_endpoint>...] [--contract <addr>]                 list_image_filters <service_id>")
+		fmt.Println("  -- TDX Commands --")
+		fmt.Println("  kms-query ... get_secret_key <service_id> <quoteHex> <collateralHex>")
+		fmt.Println("  kms-query ... get_env_by_service <service_id> <quoteHex> <collateralHex>")
+		fmt.Println("  kms-query ... get_env_by_image <quoteHex> <collateralHex>")
+		fmt.Println("  kms-query ... get_secret_key_by_image <quoteHex> <collateralHex>")
+		fmt.Println("  kms-query ... get_docker_credentials_by_image <quoteHex> <collateralHex>")
+		fmt.Println("  kms-query ... list_image_filters <service_id>")
+		fmt.Println("")
+		fmt.Println("  -- AMD Commands (Inputs must be Base64 strings) --")
+		fmt.Println("  kms-query ... get_secret_key_amd <service_id> <reportB64> <askPemB64> <vcekPemB64>")
+		fmt.Println("  kms-query ... get_env_by_service_amd <service_id> <reportB64> <askPemB64> <vcekPemB64>")
+		fmt.Println("  kms-query ... get_env_by_image_amd <reportB64> <askPemB64> <vcekPemB64>")
+		fmt.Println("  kms-query ... get_secret_key_by_image_amd <reportB64> <askPemB64> <vcekPemB64>")
+		fmt.Println("  kms-query ... get_docker_credentials_by_image_amd <reportB64> <askPemB64> <vcekPemB64>")
+		fmt.Println("  kms-query ... list_image_filters_amd <service_id>")
 		os.Exit(1)
 	}
 
@@ -422,6 +439,9 @@ func main() {
 	var query map[string]interface{}
 
 	switch cmd {
+	// -------------------------------------------------------------------------
+	// TDX HANDLERS
+	// -------------------------------------------------------------------------
 	case "get_secret_key":
 		if len(args) != 3 {
 			fmt.Println("Usage: get_secret_key <service_id> <quoteHex> <collateralHex>")
@@ -510,6 +530,90 @@ func main() {
 			os.Exit(1)
 		}
 		query = map[string]interface{}{"list_image_filters": map[string]interface{}{"service_id": args[0]}}
+
+	// -------------------------------------------------------------------------
+	// AMD HANDLERS
+	// -------------------------------------------------------------------------
+	case "get_secret_key_amd":
+		if len(args) != 4 {
+			fmt.Println("Usage: get_secret_key_amd <service_id> <reportB64> <askPemB64> <vcekPemB64>")
+			os.Exit(1)
+		}
+		payload := map[string]interface{}{
+			"service_id": args[0],
+			"report":     args[1],
+			"ask_pem":    args[2],
+			"vcek_pem":   args[3],
+		}
+		if passedPassword != "" {
+			payload["password"] = passedPassword
+		}
+		query = map[string]interface{}{"get_secret_key_amd": payload}
+
+	case "get_env_by_service_amd":
+		if len(args) != 4 {
+			fmt.Println("Usage: get_env_by_service_amd <service_id> <reportB64> <askPemB64> <vcekPemB64>")
+			os.Exit(1)
+		}
+		payload := map[string]interface{}{
+			"service_id": args[0],
+			"report":     args[1],
+			"ask_pem":    args[2],
+			"vcek_pem":   args[3],
+		}
+		if passedPassword != "" {
+			payload["password"] = passedPassword
+		}
+		query = map[string]interface{}{"get_env_by_service_amd": payload}
+
+	case "get_env_by_image_amd":
+		if len(args) != 3 {
+			fmt.Println("Usage: get_env_by_image_amd <reportB64> <askPemB64> <vcekPemB64>")
+			os.Exit(1)
+		}
+		payload := map[string]interface{}{
+			"report":   args[0],
+			"ask_pem":  args[1],
+			"vcek_pem": args[2],
+		}
+		if passedPassword != "" {
+			payload["password"] = passedPassword
+		}
+		query = map[string]interface{}{"get_env_by_image_amd": payload}
+
+	case "get_secret_key_by_image_amd":
+		if len(args) != 3 {
+			fmt.Println("Usage: get_secret_key_by_image_amd <reportB64> <askPemB64> <vcekPemB64>")
+			os.Exit(1)
+		}
+		payload := map[string]interface{}{
+			"report":   args[0],
+			"ask_pem":  args[1],
+			"vcek_pem": args[2],
+		}
+		if passedPassword != "" {
+			payload["password"] = passedPassword
+		}
+		query = map[string]interface{}{"get_secret_key_by_image_amd": payload}
+
+	case "get_docker_credentials_by_image_amd":
+		if len(args) != 3 {
+			fmt.Println("Usage: get_docker_credentials_by_image_amd <reportB64> <askPemB64> <vcekPemB64>")
+			os.Exit(1)
+		}
+		payload := map[string]interface{}{
+			"report":   args[0],
+			"ask_pem":  args[1],
+			"vcek_pem": args[2],
+		}
+		query = map[string]interface{}{"get_docker_credentials_by_image_amd": payload}
+
+	case "list_image_filters_amd":
+		if len(args) != 1 {
+			fmt.Println("Usage: list_image_filters_amd <service_id>")
+			os.Exit(1)
+		}
+		query = map[string]interface{}{"list_amd_image_filters": map[string]interface{}{"service_id": args[0]}}
 
 	default:
 		fmt.Println("Unknown command", cmd)
