@@ -58,6 +58,19 @@ setup_env() {
 
     QUOTE=$(bin_file_to_b64_string report.bin)
 
+    echo "Fetching AMD certificates..."
+    mkdir -p /tmp/certs
+    # Fetch certs in PEM format to /tmp/certs
+    snpguest certificates PEM /tmp/certs
+    
+    if [ -f "/tmp/certs/ask.pem" ] && [ -f "/tmp/certs/vcek.pem" ]; then
+        ASK_B64=$(bin_file_to_b64_string /tmp/certs/ask.pem)
+        VCEK_B64=$(bin_file_to_b64_string /tmp/certs/vcek.pem)
+    else 
+        echo "Error: Failed to fetch ASK or VCEK certificates"
+        return 1
+    fi
+
     echo "Setting up env: Done."
 }
 
@@ -149,10 +162,10 @@ setup_docker() {
         local kms_env_json
         if [ -n "$configured_service_id" ] && [ "$configured_service_id" != "null" ]; then
             echo "Using service_id=$configured_service_id to fetch env secrets"
-            kms_env_json=$(kms-query "${KMS_FLAGS[@]}" get_env_by_service "$configured_service_id" "$QUOTE" "$COLLATERAL")
+            kms_env_json=$(kms-query "${KMS_FLAGS[@]}" get_env_by_service_amd "$configured_service_id" "$QUOTE" "$ASK_B64" "$VCEK_B64")
         else
             echo "No service_id in config; fetching env secrets by image attestation"
-            kms_env_json=$(kms-query "${KMS_FLAGS[@]}" get_env_by_image "$QUOTE" "$COLLATERAL")
+            kms_env_json=$(kms-query "${KMS_FLAGS[@]}" get_env_by_image_amd "$QUOTE" "$ASK_B64" "$VCEK_B64")
         fi
 
         local encrypted=$(echo "$kms_env_json" | jq -r '.encrypted_secrets_plaintext // empty')
@@ -200,7 +213,7 @@ setup_docker() {
         fi
     else
         echo "Using contract-based KMS to fetch docker credentials..."
-        local kms_docker_credentials_json=$(kms-query get_docker_credentials_by_image "$QUOTE" "$COLLATERAL")
+        local kms_docker_credentials_json=$(kms-query get_docker_credentials_by_image_amd "$QUOTE" "$ASK_B64" "$VCEK_B64")
         local encrypted_username=$(echo "$kms_docker_credentials_json" | jq -r '.encrypted_username // empty')
         local encrypted_password=$(echo "$kms_docker_credentials_json" | jq -r '.encrypted_password // empty')
         local pubkey=$(echo "$kms_docker_credentials_json"  | jq -r '.encryption_pub_key       // empty')
@@ -289,9 +302,6 @@ setup_secret_fs() {
             return 1
         fi
     else
-        # TODO: add support to KMS
-        echo "Not supported"
-        exit 1
         if get_master_secret; then
             local password=$MASTER_SECRET
             echo "$MASTER_SECRET" > $SECRET_FS_MOUNT_POINT/master_secret.txt
@@ -367,11 +377,11 @@ get_master_secret() {
     if [ -n "$configured_service_id" ] && [ "$configured_service_id" != "null" ]; then
         # If service_id is defined, fetch the secret for that service
         echo "Using service_id=$configured_service_id to fetch master secret"
-        kms_res=$(kms-query "${KMS_FLAGS[@]}" get_secret_key "$configured_service_id" "$QUOTE" "$COLLATERAL")
+        kms_res=$(kms-query "${KMS_FLAGS[@]}" get_secret_key_amd "$configured_service_id" "$QUOTE" "$ASK_B64" "$VCEK_B64")
     else
         # Otherwise, use image-based attestation to retrieve secret
         echo "No service_id in config; fetching master secret by image attestation"
-        kms_res=$(kms-query "${KMS_FLAGS[@]}" get_secret_key_by_image "$QUOTE" "$COLLATERAL")
+        kms_res=$(kms-query "${KMS_FLAGS[@]}" get_secret_key_by_image_amd "$QUOTE" "$ASK_B64" "$VCEK_B64")
     fi
 
     # Attempt to extract error message from the KMS response
