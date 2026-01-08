@@ -661,7 +661,7 @@ EOF
 
     if [ "${GENERATE_APP_CERT}" == "true" ]; then
         if [ ! -e $APP_CERT_PATH ]; then
-            generate_cert $APP_CERT_NAME $APP_CERT_DIR $DOMAIN_NAME
+            generate_cert $APP_CERT_NAME "http" $APP_CERT_DIR $DOMAIN_NAME
         fi
     fi
 
@@ -685,7 +685,7 @@ renew_certificates() {
     cd $CERT_DIR
     mkdir -p old
     mv secret_vm_* old/
-    if ! generate_cert $CERT_NAME $CERT_DIR $DOMAIN_NAME; then
+    if ! generate_cert $CERT_NAME "cname" $CERT_DIR $DOMAIN_NAME; then
         echo "Failed to generate certificate. Checking for fallback certificates..."
         case "$DOMAIN_NAME" in
             *".vm.scrtlabs.com")

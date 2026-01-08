@@ -54,8 +54,9 @@ generate_cert_cleanup() {
 
 generate_cert() {
     local prefix="$1"
-    local dest_dir="${2:-.}"  # Default to current directory if not specified
-    local domain="${3:-secretvm.scrtlabs.com}"  # Domain name, with default
+    local challenge="${2:-http}"
+    local dest_dir="${3:-.}"  # Default to current directory if not specified
+    local domain="${4:-secretvm.scrtlabs.com}"  # Domain name, with default
 
     if ! command -v openssl &> /dev/null; then
         echo "ERROR: openssl not found. Installing openssl..."
@@ -99,40 +100,68 @@ generate_cert() {
         -d certificate_domains=$domain)
 
     local cert_id=$(echo $cert_request_response | jq -r '.id')
-    local challenge_p1=$(echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".cname_validation_p1")
-    local challenge_p2=$(echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".cname_validation_p2")
-    local sld=$(echo $domain | rev | cut -d '.' -f 1,2 | rev)
+    if [ "$challenge" = "cname" ]; then
+        local challenge_p1=$(echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".cname_validation_p1")
+        local challenge_p2=$(echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".cname_validation_p2")
+        local sld=$(echo $domain | rev | cut -d '.' -f 1,2 | rev)
 
-    curl -s -X PATCH "https://powerdns.vm.$sld/api/v1/servers/localhost/zones/vm.$sld" \
-        --header "X-API-Key: $POWERDNS_API_KEY" \
-        --header "Authorization: Basic $POWERDNS_CREDENTIALS" \
-        --header "Content-Type: application/json" \
-        --data-raw "{
-          \"rrsets\": [
-            {
-              \"name\": \"$challenge_p1.\",
-              \"type\": \"CNAME\",
-              \"ttl\": 3600,
-              \"changetype\": \"REPLACE\",
-              \"records\": [
-                {
-                  \"content\": \"$challenge_p2.\",
-                  \"disabled\": false
-                }
-              ]
-            }
-          ]
-        }"
-    
-    echo "CNAME Challenge: $challenge_p1 | $challenge_p2"
+        curl -s -X PATCH "https://powerdns.vm.$sld/api/v1/servers/localhost/zones/vm.$sld" \
+            --header "X-API-Key: $POWERDNS_API_KEY" \
+            --header "Authorization: Basic $POWERDNS_CREDENTIALS" \
+            --header "Content-Type: application/json" \
+            --data-raw "{
+                \"rrsets\": [
+                    {
+                        \"name\": \"$challenge_p1.\",
+                        \"type\": \"CNAME\",
+                        \"ttl\": 3600,
+                        \"changetype\": \"REPLACE\",
+                        \"records\": [
+                            {
+                                \"content\": \"$challenge_p2.\",
+                                \"disabled\": false
+                            }
+                        ]
+                    }
+                ]
+            }"
 
-    for i in $(seq 1 60); do
-        echo "Checking certificates status... Retry #$i"
-        curl -s -X POST https://api.zerossl.com/certificates/$cert_id/challenges?access_key=$ZEROSSL_API_KEY -d validation_method=CNAME_CSR_HASH > /dev/null
-        local certificates_response=$(curl -s https://api.zerossl.com/certificates/$cert_id/download/return?access_key=$ZEROSSL_API_KEY)
-        (echo $certificates_response | jq -e '."certificate.crt"' > /dev/null) && break
-        sleep 10
-    done
+        echo "CNAME Challenge: $challenge_p1 | $challenge_p2"
+
+        for i in $(seq 1 60); do
+            echo "Checking certificates status... Retry #$i"
+            curl -s -X POST https://api.zerossl.com/certificates/$cert_id/challenges?access_key=$ZEROSSL_API_KEY -d validation_method=CNAME_CSR_HASH > /dev/null
+            local certificates_response=$(curl -s https://api.zerossl.com/certificates/$cert_id/download/return?access_key=$ZEROSSL_API_KEY)
+            (echo $certificates_response | jq -e '."certificate.crt"' > /dev/null) && break
+            sleep 10
+        done
+    else
+        local tmp_webroot="/tmp/zerossl_validation"
+        local file_content=$(echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".file_validation_content[]")
+        local url=$(echo $cert_request_response | jq -r ".validation.other_methods.\"$domain\".file_validation_url_http")
+        local file_name=${url##*/}
+
+        mkdir -p "$tmp_webroot/.well-known/pki-validation"
+        echo -n "$file_content" > "$tmp_webroot/.well-known/pki-validation/$file_name"
+
+        echo "Starting temporary httpd (port 80)..."
+        httpd -f -p 80 -h "$tmp_webroot" &
+        local httpd_pid=$!
+
+        sleep 2
+
+        for i in $(seq 1 60); do
+            echo "Checking certificates status... Retry #$i"
+            curl -s -X POST https://api.zerossl.com/certificates/$cert_id/challenges?access_key=$ZEROSSL_API_KEY -d validation_method=HTTP_CSR_HASH > /dev/null
+            local certificates_response=$(curl -s https://api.zerossl.com/certificates/$cert_id/download/return?access_key=$ZEROSSL_API_KEY)
+            (echo $certificates_response | jq -e '."certificate.crt"' > /dev/null) && break
+            sleep 10
+        done
+
+        echo "Stopping temporary httpd..."
+        kill "$httpd_pid"
+        rm -rf "$tmp_webroot"
+    fi
 
     if ! (echo $certificates_response | jq -e '."certificate.crt"' > /dev/null); then
         echo "ERROR: Certificate issuance failed"
