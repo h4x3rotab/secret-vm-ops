@@ -58,16 +58,27 @@ setup_env() {
 
     QUOTE=$(bin_file_to_b64_string report.bin)
 
-    echo "Fetching AMD certificates..."
+    echo "Fetching AMD certificates from KDS..."
     mkdir -p /tmp/certs
-    # Fetch certs in PEM format to /tmp/certs
-    snpguest certificates PEM /tmp/certs
     
+    # 1. Fetch CA certificates (ASK and ARK) for Genoa
+    if ! snpguest fetch ca pem /tmp/certs genoa; then
+        echo "Error: Failed to fetch CA certificates from AMD KDS"
+        return 1
+    fi
+
+    # 2. Fetch VCEK certificate using the report 
+    if ! snpguest fetch vcek pem /tmp/certs report.bin; then
+        echo "Error: Failed to fetch VCEK certificate from AMD KDS"
+        return 1
+    fi
+    
+    # 3. Verify existence and assign to variables
     if [ -f "/tmp/certs/ask.pem" ] && [ -f "/tmp/certs/vcek.pem" ]; then
         ASK_B64=$(bin_file_to_b64_string /tmp/certs/ask.pem)
         VCEK_B64=$(bin_file_to_b64_string /tmp/certs/vcek.pem)
     else 
-        echo "Error: Failed to fetch ASK or VCEK certificates"
+        echo "Error: Certificates missing after fetch"
         return 1
     fi
 
