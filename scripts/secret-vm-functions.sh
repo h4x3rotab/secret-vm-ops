@@ -224,7 +224,7 @@ setup_docker() {
         fi
     else
         echo "Using contract-based KMS to fetch docker credentials..."
-        local kms_docker_credentials_json=$(kms-query get_docker_credentials_by_image_amd "$QUOTE" "$ASK_B64" "$VCEK_B64")
+        local kms_docker_credentials_json=$(kms-query "${KMS_FLAGS[@]}" get_docker_credentials_by_image_amd "$QUOTE" "$ASK_B64" "$VCEK_B64")
         local encrypted_username=$(echo "$kms_docker_credentials_json" | jq -r '.encrypted_username // empty')
         local encrypted_password=$(echo "$kms_docker_credentials_json" | jq -r '.encrypted_password // empty')
         local pubkey=$(echo "$kms_docker_credentials_json"  | jq -r '.encryption_pub_key       // empty')
