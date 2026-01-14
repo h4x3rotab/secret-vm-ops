@@ -164,6 +164,25 @@ setup_docker() {
         else
             echo "$gkms_env_payload" > .env
         fi
+    elif [ "$KMS" = "dstack" ]; then
+        echo "Using DStack KMS to unlock env secrets..."
+        if [ "$DSTACK_ENV" == "" ]; then
+            echo "No environment variables provided"
+            rm -f .env
+        else
+            local response=$(dstack_kms_get_appkey)
+            local private_key=$(echo $response | jq -r '.env_crypt_key // empty')
+            if [[ "$private_key" == "" ]]; then
+                echo "Dstack KMS error: $response"
+                return 1
+            fi
+            local env_response=$(crypt-tool decrypt-dstack-env --privkey $private_key --data $DSTACK_ENV)
+            if ! echo "$env_response" | jq . > /dev/null 2>&1; then
+                echo "ERROR: env is not a valid json"
+                return 1
+            fi
+            echo $env_response | jq -r 'to_entries[] | "\(.key)=\(.value)"' > .env
+        fi
     else
         echo "Using contract-based KMS to fetch env secrets..."
         # If service_id is present in CONFIG_FILE, use service-scoped env; otherwise use image-scoped env
@@ -355,6 +374,16 @@ get_master_secret() {
             return 1
         fi
 
+        echo "Getting master key: Done."
+        return 0
+    elif [ "$KMS" = "dstack" ]; then
+        echo "Using DStack KMS to fetch master secret..."
+        local response=$(dstack_kms_get_appkey)
+        MASTER_SECRET=$(echo $response | jq '.disk_crypt_key // empty')
+        if [[ "$MASTER_SECRET" == "" ]]; then
+            echo "Dstack KMS error: $response"
+            return 1
+        fi
         echo "Getting master key: Done."
         return 0
     fi
@@ -561,6 +590,22 @@ generate_attestation() {
 
     local quote=$(bin_file_to_b64_string report.bin)
     echo $quote > $PATH_ATTESTATION_SEV
+
+    if [ "$TRUST_SERVER_URL" != "" ]; then
+        echo "Getting JWT token from trust server..."
+
+        local response=$(curl -X POST -s $TRUST_SERVER_URL/get_jwt \
+            -H "Content-Type: application/json" \
+            -d "{\"quote\":\"$quote\"}")
+        if [ "$(echo $response | jq -r '.error')" != "" ]; then
+            echo "$response"
+        else
+            local jwt=$(echo $response | jq -r '.jwt')
+            echo $jwt > $SECRET_FS_MOUNT_POINT/poc_jwt.txt 
+            echo "Success. Proof Of Cloud JWT Token: $jwt"
+        fi
+    fi
+
     echo "SEV attestation done"
 
     return 0
@@ -570,6 +615,40 @@ setup_crond() {
     mkdir -p /crontabs
     touch /crontabs/root
     crond
+}
+
+dstack_kms_get_appkey() {
+    if [ "$DSTACK_KMS_URL" = "" ]; then
+        echo "Error: dstack_kms_url is empty"
+        return 1
+    fi
+    curl -s -k -X POST "$DSTACK_KMS_URL/prpc/GetTempCaCert" \
+        -H "Content-Type: application/json" \
+        -d '{}' > /tmp/temp_ca.json
+
+    jq -r .temp_ca_cert /tmp/temp_ca.json > /tmp/ca.crt
+    jq -r .temp_ca_key /tmp/temp_ca.json > /tmp/ca.key
+
+    dstack-util gen-ra-cert \
+        --ca-cert /tmp/ca.crt \
+        --ca-key /tmp/ca.key \
+        --cert-path /tmp/client.crt \
+        --key-path /tmp/client.key
+
+    local rootfs_hash=$(sha256sum /dev/sr0 | cut -f 1 -d ' ')
+    local cpu_count=$(lscpu -J | jq -r '.lscpu[4].data')
+    local memory_size=$(awk '/MemTotal/ {print $2 * 1024}' /proc/meminfo)
+
+    curl -s -k \
+        --cert /tmp/client.crt \
+        --key /tmp/client.key \
+        -X POST \
+        "$DSTACK_KMS_URL/prpc/GetAppKey" \
+        -H "Content-Type: application/json" \
+        -d "{
+            \"api_version\": 1, 
+            \"vm_config\": \"{\\\"spec_version\\\":1,\\\"os_image_hash\\\":\\\"$rootfs_hash\\\",\\\"cpu_count\\\":$cpu_count,\\\"memory_size\\\":$memory_size,\\\"pci_hole64_size\\\":0,\\\"hugepages\\\":false,\\\"num_gpus\\\":0,\\\"num_nvswitches\\\":0,\\\"hotplug_off\\\":false}\"
+        }"
 }
 
 schedule_certs_renewal() {
@@ -632,7 +711,7 @@ EOF
 
     if [ "${ZKVERIFY_ENDPOINT}" != "" ]; then
         echo "Registering quote in zkVerify..."
-        local response=$(cat $PATH_ATTESTATION_TDX | tr -d '\n' | jq -R -s '{"quote": .}' | curl -s -X POST ${ZKVERIFY_ENDPOINT}/prove -d @- -H "Content-Type: application/json")
+        local response=$(cat $PATH_ATTESTATION_SEV | tr -d '\n' | jq -R -s '{"quote": .}' | curl -s -X POST ${ZKVERIFY_ENDPOINT}/prove -d @- -H "Content-Type: application/json")
         if [ -n "$response" ]; then
             local taskId=$(echo $response | jq -r '.task_id')
             if [ "$taskId" == "null" ]; then
@@ -677,7 +756,7 @@ EOF
 
     if [ "${GENERATE_APP_CERT}" == "true" ]; then
         if [ ! -e $APP_CERT_PATH ]; then
-            generate_cert $APP_CERT_NAME $APP_CERT_DIR $DOMAIN_NAME
+            generate_cert $APP_CERT_NAME "http" $APP_CERT_DIR $DOMAIN_NAME
         fi
     fi
 
@@ -701,7 +780,7 @@ renew_certificates() {
     cd $CERT_DIR
     mkdir -p old
     mv secret_vm_* old/
-    if ! generate_cert $CERT_NAME $CERT_DIR $DOMAIN_NAME; then
+    if ! generate_cert $CERT_NAME "cname" $CERT_DIR $DOMAIN_NAME; then
         echo "Failed to generate certificate. Checking for fallback certificates..."
         case "$DOMAIN_NAME" in
             *".vm.scrtlabs.com")
