@@ -131,24 +131,18 @@ mod sss {
     use rand::rngs::OsRng;
     use rand::RngCore;
     use sha2::Digest;
+    use std::collections::{HashMap, HashSet};
 
     use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
     use curve25519_dalek::edwards::EdwardsPoint;
     use curve25519_dalek::scalar::Scalar;
-    use curve25519_dalek::traits::Identity;
+    use curve25519_dalek::traits::{Identity, IsIdentity};
 
     use ed25519_dalek::Signer;
-
-    pub fn get_x(moniker: &str) -> Scalar
-    {
-        let mut h = sha2::Sha256::new();
-        h.update("actor-");
-        h.update(moniker);
-
-        let res = h.finalize();
-        Scalar::from_bytes_mod_order(res.into())
-    }
-
+    use Aes256Gcm;
+    use aes_gcm::KeyInit;
+    use aes_gcm::aead::Aead;
+    use std::convert::TryInto;
 
     struct ActorPub
     {
@@ -262,16 +256,20 @@ mod sss {
         Scalar::from_bytes_mod_order_wide(&wide)
     }
 
-    pub fn sign_partial(my_sk: &Scalar, my_nonce: &Scalar, total_pubkey: &EdwardsPoint, total_nonce: &EdwardsPoint, msg: &[u8]) -> ([u8;32], Scalar) {
-
-        let nonce_bytes = total_nonce.compress().to_bytes();
+    pub fn sign_partial_ex(my_sk: &Scalar, my_nonce: &Scalar, total_pubkey: &EdwardsPoint, total_nonce_bytes: &[u8;32], msg: &[u8]) -> Scalar {
 
         let e = ed25519_challenge_scalar(
-            &nonce_bytes,
+            total_nonce_bytes,
             &total_pubkey.compress().to_bytes(),
             msg);
 
-        let my_sig = my_nonce + my_sk * e;
+        my_nonce + my_sk * e
+    }
+
+    pub fn sign_partial(my_sk: &Scalar, my_nonce: &Scalar, total_pubkey: &EdwardsPoint, total_nonce: &EdwardsPoint, msg: &[u8]) -> ([u8;32], Scalar) {
+
+        let nonce_bytes = total_nonce.compress().to_bytes();
+        let my_sig = sign_partial_ex(my_sk, my_nonce, total_pubkey, &nonce_bytes, msg);
         (nonce_bytes, my_sig)
     }
 
@@ -292,9 +290,87 @@ mod sss {
         sig
     }
 
+    pub fn dh_symmetric_key(
+        my_scalar: &Scalar,
+        peer_pub: &EdwardsPoint,
+    ) -> Aes256Gcm
+    {
+        // assuming peer_pub already was validated (valid EC point)
+        let shared = my_scalar * peer_pub;
+        let ikm = shared.compress().to_bytes();        
+
+        // TODO: use proper HKDF
+        let key = aes_gcm::Key::<Aes256Gcm>::from_slice(&ikm);
+        Aes256Gcm::new(key)
+    }
+
+
+    pub fn dh_encrypt(
+        my_scalar: &Scalar,
+        peer_pub: &EdwardsPoint,
+        plaintext: &[u8],
+    ) -> Vec<u8> {
+
+        let cipher = dh_symmetric_key(my_scalar, peer_pub);
+
+        let mut iv_bytes = [0u8; 12];
+        OsRng.fill_bytes(&mut iv_bytes);
+        let nonce = aes_siv::aead::Nonce::from_slice(&iv_bytes);
+
+        let ciphertext = cipher.encrypt(nonce, plaintext).unwrap();
+
+        let mut final_blob = Vec::new();
+        final_blob.extend_from_slice(&iv_bytes);
+        final_blob.extend_from_slice(&ciphertext);
+
+        final_blob
+    }
+
+    pub fn dh_decrypt(
+        my_scalar: &Scalar,
+        peer_pub: &EdwardsPoint,
+        final_blob: &[u8],
+    ) -> Option<Vec<u8>> {
+
+            let cipher = dh_symmetric_key(my_scalar, peer_pub);
+        
+            let iv_bytes: [u8; 12] = match final_blob[0..12].try_into() {
+                Ok(x) => x,
+                Err(_) => {
+                    return None;
+                }
+
+            };
+
+            let ciphertext = &final_blob[12..];
+
+            let nonce = aes_siv::aead::Nonce::from_slice(&iv_bytes);
+            match cipher.decrypt(nonce, ciphertext) {
+                Ok(x) => Some(x),
+                Err(_) => None,
+            }
+    }
+
+
     pub struct CommonState
     {
         pub_coeffs: Vec<EdwardsPoint>,
+    }
+
+    impl CommonState
+    {
+        fn evaluate_at(&self, x: &Scalar) -> EdwardsPoint {
+            
+            let mut x_pwr = *x;
+            let mut res = self.pub_coeffs[0];
+            
+            for j in 1..self.pub_coeffs.len() {
+                res += self.pub_coeffs[j] * x_pwr;
+                x_pwr *= x;
+            }
+
+            res
+        }
     }
 
     pub struct InitPubData {
@@ -338,7 +414,7 @@ mod sss {
 
     impl State
     {
-        pub fn generate_init_key_raw(&self, m: usize, i: usize) -> ed25519_dalek::SecretKey {
+        fn generate_init_key_raw(&self, m: usize, i: usize) -> ed25519_dalek::SecretKey {
             let mut h = sha2::Sha256::new();
             h.update(b"init-key");
             h.update(self.my_seed);
@@ -390,50 +466,92 @@ mod sss {
 
             }
 
-            // match res.test() {
-            //     Ok(_) => {
-            //         println!("Init data is ok");
-            //     },
-            //     Err(_) => {
-            //         println!("Init data is invalid");
-            //     }
-            // }
-
             res
 
         }
 
-        fn init_common(&mut self, m: usize, other_datas: &[&InitPubData]) -> Result<(), ()> {
+        fn get_my_keys(&self, m: usize) -> Vec<Scalar> {
+            let mut sks = Vec::new();
+
+            for j in 0..m {
+                let sk = self.generate_init_key_raw(m, j);
+                let sc = Self::secret_key_to_scalar(&sk);
+                sks.push(sc);
+            }
+            sks
+        }
+
+        fn calculate_partial_at(x: &Scalar, sks: &Vec<Scalar>) -> Scalar
+        {
+            let mut x_pwr = *x;
+            let mut res = sks[0];
+            
+            for j in 1..sks.len() {
+                res += sks[j] * x_pwr;
+                x_pwr *= *x;
+            }
+            res
+        }
+
+        fn init_common(&mut self, m: usize, all_datas: &HashMap<String, InitPubData>) -> Result<HashMap<String, Vec<u8>>, ()> {
+
+            if let None = all_datas.get(&self.my_moniker) {
+                return Err(()); // I'm not a part of the quorum!
+            }
+
+            let sks = self.get_my_keys(m);
 
             let mut common = CommonState {
                 pub_coeffs: Vec::new(),
             };
 
             for j in 0..m {
-                let sk = self.generate_init_key_raw(m, j);
-                let pk = Self::secret_key_to_scalar(&sk) * &ED25519_BASEPOINT_POINT;
-
+                let pk = sks[j] * &ED25519_BASEPOINT_POINT;
                 common.pub_coeffs.push(pk);
             }
 
-            for i in 0..other_datas.len() {
+            let mut res = HashMap::new();
 
-                let d = &other_datas[i];
-                if d.pub_coeffs.len() != m {
+            for (moniker, data) in all_datas.iter() {
+
+                if data.pub_coeffs.len() != m {
                     return Err(());
                 }
 
-                if d.test().is_err() {
+                if data.test().is_err() {
                     return Err(());
                 }
+
+                if *moniker == self.my_moniker {
+                    continue;
+                }
+
+                // add contribution
+                let mut peer_pk = None;
 
                 for j in 0..m {
-                    let pubkey = d.pub_coeffs[j];
+                    let pubkey = data.pub_coeffs[j];
                     let pk = curve25519_dalek::edwards::CompressedEdwardsY(pubkey.to_bytes()).decompress().unwrap();
 
                     common.pub_coeffs[j] += pk;
+
+                    if j == 0 {
+                        peer_pk = Some(pk);
+                    }
                 }
 
+                let encrypted_share = {
+                    
+                    let x = ActorPub::get_x_raw(moniker);
+                    let partial_share = Self::calculate_partial_at(&x, &sks);
+
+                    println!("{} share for {}: {}", self.my_moniker, moniker, hex::encode(&partial_share.to_bytes()));
+
+                    dh_encrypt(&sks[0], &peer_pk.unwrap(), &partial_share.to_bytes())
+
+                };
+
+                res.insert(moniker.clone(), encrypted_share);
             }
 
             for j in 0..m {
@@ -443,25 +561,128 @@ mod sss {
 
             self.shared = Some(common);
 
-            Ok(())
+
+
+            Ok(res)
         }
 
-        pub fn generate_init_partial_share(&self, moniker: &str) -> Scalar {
+        pub fn import_shares(&mut self, all_datas: &HashMap<String, InitPubData>, all_partial_shares: &HashMap<String, HashMap<String, Vec<u8>>>) -> Result<(), ()> {
 
             let sh = self.shared.as_ref().unwrap();
             let m = sh.pub_coeffs.len();
-            let x = ActorPub::get_x_raw(moniker);
-            let mut x_pwr = x;
-
-            let mut res = Self::secret_key_to_scalar(&self.generate_init_key_raw(m, 0));
             
-            for j in 1..m {
-                let k = Self::secret_key_to_scalar(&self.generate_init_key_raw(m, j));
-                res += k * x_pwr;
-                x_pwr *= x;
+            let sks = self.get_my_keys(m);
+            let my_x = ActorPub::get_x_raw(&self.my_moniker);
+            let mut my_y = Self::calculate_partial_at(&my_x, &sks);
+
+            for (moniker, data) in all_datas.iter() {
+                if *moniker == self.my_moniker {
+                    continue;
+                }
+
+                let partial_shares = match all_partial_shares.get(moniker) {
+                    Some(x) => x,
+                    None => {
+                        return Err(()); // peer's shares are missing
+                    }
+                };
+
+                let my_share = match partial_shares.get(&self.my_moniker) {
+                    Some(x) => x,
+                    None => {
+                        return Err(()); // no share for me
+                    }
+                };
+
+                let pk = curve25519_dalek::edwards::CompressedEdwardsY(data.pub_coeffs[0].to_bytes()).decompress().unwrap();
+                let plaintext = match dh_decrypt(&sks[0], &pk, my_share)
+                {
+                    Some(x) => x,
+                    None => {
+                        return Err(());
+                    }
+                };
+
+                let y_bytes: [u8;32] = match plaintext.as_slice().try_into() {
+                    Ok(x) => x,
+                    Err(_) => {
+                        return Err(());
+                    }
+                };
+
+                my_y += Scalar::from_bytes_mod_order(y_bytes);
+
+
             }
 
-            res
+            // verify
+
+            let diff = sh.evaluate_at(&my_x) - my_y * &ED25519_BASEPOINT_POINT;
+            if !diff.is_identity() {
+                println!("{} share incorrect", self.my_moniker);
+                return Err(());
+            }
+
+            self.my_share = Some(my_y);
+            println!("{} share: {}", self.my_moniker, hex::encode(self.my_share.unwrap().as_bytes()));
+
+            Ok(())
+        }
+
+        pub fn get_coeff(&self, x: &Scalar, quorum: &HashSet<String>) -> Option<Scalar>
+        {
+            let sh = self.shared.as_ref().unwrap();
+            let m = sh.pub_coeffs.len();
+            if m != quorum.len() {
+                return None;
+            }
+
+            let pt_tst = sh.evaluate_at(x);
+            println!("{} shared_pubkey = {}", self.my_moniker, hex::encode(pt_tst.compress().as_bytes()));
+
+            let mut nom = Scalar::from(1u8);
+            let mut denom = nom;
+
+            let x_my: Scalar = ActorPub::get_x_raw(&self.my_moniker);
+            let mut is_part = false;
+
+            for moniker in quorum.iter() {
+                if *moniker == self.my_moniker {
+                    is_part = true;
+                } else {
+                    let x_other: Scalar = ActorPub::get_x_raw(moniker);
+                    nom *= *x - x_other;
+                    denom *= x_my - x_other;
+                }
+            }
+
+            if is_part {
+                Some(nom * denom.invert())
+            } else {
+                None
+            }
+        }
+
+
+        pub fn get_partial_sig_ex(&self, x: &Scalar, my_nonce: &Scalar, total_nonce_bytes: &[u8;32], msg: &[u8], quorum: &HashSet<String>) -> Option<Scalar>
+        {
+            let my_sk = match self.get_coeff(x, quorum) {
+                Some(k) => self.my_share.unwrap() * k,
+                None => {
+                    return None;
+                }
+            };
+            
+
+            let sh = self.shared.as_ref().unwrap();
+            let total_pubkey = sh.evaluate_at(x);
+
+            Some(sign_partial_ex(&my_sk, my_nonce, &total_pubkey, total_nonce_bytes, msg))
+        }
+    
+        pub fn get_partial_sig(&self, my_nonce: &Scalar, total_nonce_bytes: &[u8;32], msg: &[u8], quorum: &HashSet<String>) -> Option<Scalar>
+        {
+            self.get_partial_sig_ex(&Scalar::from(0_u8), my_nonce, total_nonce_bytes, msg, quorum)
         }
 
     }
@@ -469,6 +690,8 @@ mod sss {
     pub fn test() {
 
         {
+            let mut rng = OsRng;
+
             let mut seed = [0u8;32];
             OsRng.fill_bytes(&mut seed);
             let mut alice = State {
@@ -494,18 +717,85 @@ mod sss {
                 my_share: None,
             };
 
-            let alice_init_keys = alice.generate_keys(2);
-            let bob_init_keys = bob.generate_keys(2);
-            let charlie_init_keys = charlie.generate_keys(2);
+            let mut all_datas = HashMap::new();
+            all_datas.insert(alice.my_moniker.clone(), alice.generate_keys(2));
+            all_datas.insert(bob.my_moniker.clone(), bob.generate_keys(2));
+            all_datas.insert(charlie.my_moniker.clone(), charlie.generate_keys(2));
 
-            alice.init_common(2, &[&bob_init_keys, &charlie_init_keys]);
-            bob.init_common(2, &[&alice_init_keys, &charlie_init_keys]);
-            charlie.init_common(2, &[&bob_init_keys, &alice_init_keys]);
+            let mut all_partial_shares = HashMap::new();
+            all_partial_shares.insert(alice.my_moniker.clone(), alice.init_common(2, &all_datas).unwrap());
 
-            alice.my_share = Some(bob.generate_init_partial_share(&alice.my_moniker) + charlie.generate_init_partial_share(&alice.my_moniker));
-            bob.my_share = Some(alice.generate_init_partial_share(&bob.my_moniker) + charlie.generate_init_partial_share(&bob.my_moniker));
-            charlie.my_share = Some(bob.generate_init_partial_share(&charlie.my_moniker) + alice.generate_init_partial_share(&charlie.my_moniker));
+            all_partial_shares.insert(bob.my_moniker.clone(), bob.init_common(2, &all_datas).unwrap());
+            all_partial_shares.insert(charlie.my_moniker.clone(), charlie.init_common(2, &all_datas).unwrap());
 
+            alice.import_shares(&all_datas, &all_partial_shares).unwrap();
+            bob.import_shares(&all_datas, &all_partial_shares).unwrap();
+            charlie.import_shares(&all_datas, &all_partial_shares).unwrap();
+
+            let msg = b"hello, world!";
+
+            let shared_pubkey = ed25519_dalek::PublicKey::from_bytes(&alice.shared.as_ref().unwrap().pub_coeffs[0].compress().to_bytes()).unwrap();
+
+            // 1. A+B
+            {
+                let mut quorum = HashSet::new();
+                quorum.insert(alice.my_moniker.clone());
+                quorum.insert(bob.my_moniker.clone());
+
+                let n1 = Scalar::random(&mut rng);
+                let n2 = Scalar::random(&mut rng);
+
+                let total_nonce =
+                    n1 * &ED25519_BASEPOINT_POINT +
+                    n2 * &ED25519_BASEPOINT_POINT;
+
+                let nonce_bytes = total_nonce.compress().to_bytes();
+                  
+                let sig_k =
+                    alice.get_partial_sig(&n1, &nonce_bytes, msg, &quorum).unwrap() +
+                    bob.get_partial_sig(&n2, &nonce_bytes, msg, &quorum).unwrap();
+
+                let mut sig_bytes = [0u8; 64];
+                sig_bytes[..32].copy_from_slice(&nonce_bytes);
+                sig_bytes[32..].copy_from_slice(&sig_k.to_bytes());
+
+
+                // verify signature
+                let sig_obj = ed25519::Signature::from_bytes(&sig_bytes).unwrap();
+                println!("A+B verify result: {:?}", shared_pubkey.verify_strict(msg, &sig_obj));
+
+            }
+
+
+            // 2. B+C
+            {
+                let mut quorum = HashSet::new();
+                quorum.insert(bob.my_moniker.clone());
+                quorum.insert(charlie.my_moniker.clone());
+
+                let n1 = Scalar::random(&mut rng);
+                let n2 = Scalar::random(&mut rng);
+
+                let total_nonce =
+                    n1 * &ED25519_BASEPOINT_POINT +
+                    n2 * &ED25519_BASEPOINT_POINT;
+
+                let nonce_bytes = total_nonce.compress().to_bytes();
+                  
+                let sig_k =
+                    bob.get_partial_sig(&n1, &nonce_bytes, msg, &quorum).unwrap() +
+                    charlie.get_partial_sig(&n2, &nonce_bytes, msg, &quorum).unwrap();
+
+                let mut sig_bytes = [0u8; 64];
+                sig_bytes[..32].copy_from_slice(&nonce_bytes);
+                sig_bytes[32..].copy_from_slice(&sig_k.to_bytes());
+
+
+                // verify signature
+                let sig_obj = ed25519::Signature::from_bytes(&sig_bytes).unwrap();
+                println!("B+C verify result: {:?}", shared_pubkey.verify_strict(msg, &sig_obj));
+
+            }
 
         }
 
