@@ -11,7 +11,7 @@ setup_crond
 
 if [ ! -e $CERT_PATH ]; then
     echo "SSL certificate not ready yet. Attempting to generate..."
-    if ! generate_cert $CERT_NAME $CERT_DIR $DOMAIN_NAME; then
+    if ! generate_cert $CERT_NAME "http" $CERT_DIR $DOMAIN_NAME; then
         echo "Failed to generate certificate. Checking for fallback certificates..."
         case "$DOMAIN_NAME" in
             *".vm.scrtlabs.com")
