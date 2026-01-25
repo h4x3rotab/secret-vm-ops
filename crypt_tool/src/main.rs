@@ -228,70 +228,6 @@ mod sss {
     use base64::engine::general_purpose;
     use base64::Engine;
 
-    mod public_key_b64 {
-        use super::*;
-
-        pub fn serialize<S>(pk: &PublicKey, s: S) -> Result<S::Ok, S::Error>
-        where
-            S: Serializer,
-        {
-            let b64 = general_purpose::STANDARD.encode(pk.to_bytes());
-            s.serialize_str(&b64)
-        }
-
-        pub fn deserialize<'de, D>(d: D) -> Result<PublicKey, D::Error>
-        where
-            D: Deserializer<'de>,
-        {
-            let s = String::deserialize(d)?;
-            let bytes = general_purpose::STANDARD
-                .decode(&s)
-                .map_err(serde::de::Error::custom)?;
-
-            if bytes.len() != 32 {
-                return Err(serde::de::Error::custom("PublicKey must be 32 bytes"));
-            }
-
-            let mut arr = [0u8; 32];
-            arr.copy_from_slice(&bytes);
-
-            PublicKey::from_bytes(&arr).map_err(serde::de::Error::custom)
-        }
-    }
-
-    mod signature_b64 {
-        use super::*;
-        use base64::engine::general_purpose;
-        use serde::{Deserialize, Deserializer, Serializer};
-
-        pub fn serialize<S>(sig: &Signature, s: S) -> Result<S::Ok, S::Error>
-        where
-            S: Serializer,
-        {
-            let b64 = general_purpose::STANDARD.encode(sig.to_bytes());
-            s.serialize_str(&b64)
-        }
-
-        pub fn deserialize<'de, D>(d: D) -> Result<Signature, D::Error>
-        where
-            D: Deserializer<'de>,
-        {
-            let s = String::deserialize(d)?;
-            let bytes = general_purpose::STANDARD
-                .decode(&s)
-                .map_err(serde::de::Error::custom)?;
-
-            if bytes.len() != 64 {
-                return Err(serde::de::Error::custom("Signature must be 64 bytes"));
-            }
-
-            let mut arr = [0u8; 64];
-            arr.copy_from_slice(&bytes);
-
-            Signature::from_bytes(&arr).map_err(serde::de::Error::custom)
-        }
-    }
-
     mod signatures_b64 {
         use super::*;
         use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -1067,7 +1003,6 @@ mod sss {
         {
             let sh = self.get_common_state()?;
             sh.test_quorum_size(quorum.len())?;
-            let m = sh.pub_coeffs.len();
 
             let mut nom = Scalar::from(1u8);
             let mut denom = nom;
@@ -1231,13 +1166,9 @@ mod sss {
 
         }
 
-        fn import_my_share(&mut self, my_y: &Scalar) -> anyhow::Result<()> {
-            self.import_my_share_raw(&Self::get_x_raw(&self.my_moniker), my_y)
-            
-        }
-
     }
 
+    #[allow(dead_code)]
     pub fn test() {
 
         {
