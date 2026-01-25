@@ -10,6 +10,7 @@ extern crate x25519_dalek;
 extern crate curve25519_dalek;
 extern crate ed25519_dalek;
 extern crate serde;
+extern crate anyhow;
 
 use aes_gcm::{
     aead::{Aead, KeyInit},
@@ -175,6 +176,7 @@ fn dh_get_key(args: &EncryptArgs) -> Aes128Siv {
 
 mod sss {
 
+    use anyhow::Context;
     use rand::rngs::OsRng;
     use rand::RngCore;
     use sha2::Digest;
@@ -239,7 +241,7 @@ mod sss {
 
     mod signature_b64 {
         use super::*;
-        use base64::{engine::general_purpose, Engine as _};
+        use base64::engine::general_purpose;
         use serde::{Deserialize, Deserializer, Serializer};
 
         pub fn serialize<S>(sig: &Signature, s: S) -> Result<S::Ok, S::Error>
@@ -319,7 +321,7 @@ mod sss {
 
     mod public_keys_b64 {
         use super::*;
-        use base64::{engine::general_purpose, Engine as _};
+        use base64::engine::general_purpose;
         use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
         pub fn serialize<S>(v: &Vec<ed25519_dalek::PublicKey>, s: S) -> Result<S::Ok, S::Error>
@@ -441,7 +443,7 @@ mod sss {
         my_scalar: &Scalar,
         peer_pub: &EdwardsPoint,
         plaintext: &[u8],
-    ) -> Vec<u8> {
+    ) -> anyhow::Result<Vec<u8>> {
 
         let cipher = dh_symmetric_key(my_scalar, peer_pub);
 
@@ -449,38 +451,33 @@ mod sss {
         OsRng.fill_bytes(&mut iv_bytes);
         let nonce = aes_siv::aead::Nonce::from_slice(&iv_bytes);
 
-        let ciphertext = cipher.encrypt(nonce, plaintext).unwrap();
+        let ciphertext = cipher.encrypt(nonce, plaintext)
+            .map_err(|_| anyhow::anyhow!("aes_gcm encrypt failed")) // convert to anyhow::Error
+            .context("dh_encrypt fail")?;
 
         let mut final_blob = Vec::new();
         final_blob.extend_from_slice(&iv_bytes);
         final_blob.extend_from_slice(&ciphertext);
 
-        final_blob
+        Ok(final_blob)
     }
 
     pub fn dh_decrypt(
         my_scalar: &Scalar,
         peer_pub: &EdwardsPoint,
         final_blob: &[u8],
-    ) -> Option<Vec<u8>> {
+    ) -> anyhow::Result<Vec<u8>> {
 
-            let cipher = dh_symmetric_key(my_scalar, peer_pub);
-        
-            let iv_bytes: [u8; 12] = match final_blob[0..12].try_into() {
-                Ok(x) => x,
-                Err(_) => {
-                    return None;
-                }
+        let cipher = dh_symmetric_key(my_scalar, peer_pub);
+    
+        let iv_bytes: [u8; 12] = final_blob[0..12].try_into().context("dh_decrypt iv missing")?;
 
-            };
+        let ciphertext = &final_blob[12..];
 
-            let ciphertext = &final_blob[12..];
-
-            let nonce = aes_siv::aead::Nonce::from_slice(&iv_bytes);
-            match cipher.decrypt(nonce, ciphertext) {
-                Ok(x) => Some(x),
-                Err(_) => None,
-            }
+        let nonce = aes_siv::aead::Nonce::from_slice(&iv_bytes);
+        cipher.decrypt(nonce, ciphertext)
+            .map_err(|_| anyhow::anyhow!("aes_gcm decrypt failed")) // convert to anyhow::Error
+            .context("dh_decrypt fail")
     }
 
 
@@ -561,22 +558,17 @@ mod sss {
 
     impl InitPubData
     {
-        pub fn test(&self) -> Result<(), ()> {
+        pub fn test(&self) -> anyhow::Result<()> {
 
             if self.pub_coeffs.len() != self.pops.len() {
-                return Err(());
+                return Err(anyhow::anyhow!("pub_coeffs and pops len do not match"));
             }
 
             for i in 0..self.pub_coeffs.len() {
                 let pubkey = &self.pub_coeffs[i];
                 let pop = &self.pops[i];
 
-                match pubkey.verify_strict(&[], &pop) {
-                    Ok(_) => {},
-                    Err(_) => {
-                        return Err(());
-                    }
-                }
+                pubkey.verify_strict(&[], &pop).context("PoP mismatch")?;
             }
 
             Ok(())
@@ -620,9 +612,23 @@ mod sss {
             self.my_share.is_some()
         }
 
-        pub fn get_pub_params_strict(&self) -> (usize, [u8; 32]) {
-            let sh = self.shared.as_ref().unwrap();
-            (sh.pub_coeffs.len(), sh.pub_coeffs[0].compress().as_bytes().clone())
+        fn get_common_state(&self) -> anyhow::Result<&CommonState> {
+            match self.shared.as_ref() {
+                Some(sh) => Ok(sh),
+                None => Err(anyhow::anyhow!("no common state"))
+            }
+        }
+
+        fn get_my_share(&self) -> anyhow::Result<&Scalar> {
+            match &self.my_share {
+                Some(sk) => Ok(sk),
+                None => Err(anyhow::anyhow!("no my share"))
+            }
+        }
+
+        pub fn get_pub_params(&self) -> anyhow::Result<(usize, [u8; 32])> {
+            let sh = self.get_common_state()?;
+            Ok((sh.pub_coeffs.len(), sh.pub_coeffs[0].compress().as_bytes().clone()))
         }
 
         pub fn save_private(&self) -> std::io::Result<()> {
@@ -730,7 +736,11 @@ mod sss {
             })
         }
 
-        pub fn load_shared(&mut self) -> std::io::Result<()> {
+        fn decode_point(buf: &[u8]) -> anyhow::Result<EdwardsPoint> {
+            curve25519_dalek::edwards::CompressedEdwardsY::from_slice(&buf).decompress().context("decoding EC point")
+        }
+
+        pub fn load_shared(&mut self) -> anyhow::Result<()> {
 
             let mut reader = Self::load_preffix(FILE_SHARED)?;
 
@@ -742,13 +752,13 @@ mod sss {
                     pub_coeffs: Vec::new(),
                 };
 
-                let mut m: usize = Self::read_usize(&mut reader)?;
+                let m: usize = Self::read_usize(&mut reader)?;
                 let mut buf = [0_u8; 32];
 
                 for _ in 0..m {
                     reader.read_exact(&mut buf)?;
 
-                    let pt = curve25519_dalek::edwards::CompressedEdwardsY::from_slice(&buf).decompress().unwrap();
+                    let pt = Self::decode_point(&buf)?;
                     shared.pub_coeffs.push(pt);
 
                 }
@@ -759,7 +769,7 @@ mod sss {
             Ok(())
         }
 
-        pub fn load_full() -> std::io::Result<State> {
+        pub fn load_full() -> anyhow::Result<State> {
             let mut me = Self::load_private_only()?;
             me.load_shared()?;
             Ok(me)
@@ -858,26 +868,30 @@ mod sss {
             Self::get_x_raw(&self.my_moniker)
         }
 
-        pub fn init_common(&mut self, all_datas: &HashMap<String, InitPubData>) -> Result<HashMap<String, Vec<u8>>, ()> {
+        pub fn init_common(&mut self, all_datas: &HashMap<String, InitPubData>) -> anyhow::Result<HashMap<String, Vec<u8>>> {
 
             if let None = all_datas.get(&self.my_moniker) {
-                return Err(()); // I'm not a part of the quorum!
+                return Err(anyhow::anyhow!("I'm not in the quorum")); // I'm not a part of the quorum!
             }
 
-            // determine m
+            // determine m, ensure consistency
             let mut m: usize = 0;
-            for (_, data) in all_datas.iter() {
+            for (moniker, data) in all_datas.iter() {
 
-                if m == 0 {
-                    m = data.pub_coeffs.len();
+                {
                     if m == 0 {
-                        return Err(());
+                        m = data.pub_coeffs.len();
+                        if m == 0 {
+                            anyhow::bail!("zero coeffs");
+                        }
+                    } else {
+                        if data.pub_coeffs.len() != m {
+                            anyhow::bail!("wrong number of coeffs");
+                        }
                     }
-                } else {
-                    if data.pub_coeffs.len() != m {
-                        return Err(());
-                    }
-                }
+
+                    Ok::<(), anyhow::Error>(())
+                }.context(format!("from {}", moniker))?;
             }
 
             let sks = self.get_my_keys(m);
@@ -895,42 +909,42 @@ mod sss {
 
             for (moniker, data) in all_datas.iter() {
 
-                if data.pub_coeffs.len() != m {
-                    return Err(());
-                }
-
-                if data.test().is_err() {
-                    return Err(());
-                }
-
-                if *moniker == self.my_moniker {
-                    continue;
-                }
-
-                // add contribution
-                let mut peer_pk = None;
-
-                for j in 0..m {
-                    let pubkey = data.pub_coeffs[j];
-                    let pk = curve25519_dalek::edwards::CompressedEdwardsY(pubkey.to_bytes()).decompress().unwrap();
-
-                    common.pub_coeffs[j] += pk;
-
-                    if j == 0 {
-                        peer_pk = Some(pk);
-                    }
-                }
-
                 let encrypted_share = {
                     
-                    let x = Self::get_x_raw(moniker);
-                    let partial_share = Self::calculate_partial_at(&x, &sks);
+                    data.test()?;
 
-                    //println!("{} share for {}: {}", self.my_moniker, moniker, hex::encode(&partial_share.to_bytes()));
+                    if *moniker == self.my_moniker {
+                        continue;
+                    }
 
-                    dh_encrypt(&sks[0], &peer_pk.unwrap(), &partial_share.to_bytes())
+                    // add contribution
+                    let mut peer_pk = None;
 
-                };
+                    for j in 0..m {
+                        let pubkey = data.pub_coeffs[j];
+                        let pk = Self::decode_point(&pubkey.to_bytes())?;
+
+                        common.pub_coeffs[j] += pk;
+
+                        if j == 0 {
+                            peer_pk = Some(pk);
+                        }
+                    }
+
+                    let encrypted_share = {
+                        
+                        let x = Self::get_x_raw(moniker);
+                        let partial_share = Self::calculate_partial_at(&x, &sks);
+
+                        //println!("{} share for {}: {}", self.my_moniker, moniker, hex::encode(&partial_share.to_bytes()));
+
+                        dh_encrypt(&sks[0], &peer_pk.unwrap(), &partial_share.to_bytes())?
+                    };
+
+                    Ok::<Vec<u8>, anyhow::Error>(encrypted_share)
+
+                }.context(format!("from {}", moniker))?;
+
 
                 res.insert(moniker.clone(), encrypted_share);
             }
@@ -947,25 +961,22 @@ mod sss {
             Ok(res)
         }
 
-        fn import_my_share_raw(&mut self, my_x: &Scalar, my_y: &Scalar) -> Result<(), ()> {
+        fn import_my_share_raw(&mut self, my_x: &Scalar, my_y: &Scalar) -> anyhow::Result<()> {
             // verify
-            let sh = self.shared.as_ref().unwrap();
+            let sh = self.get_common_state()?;
             let diff = sh.evaluate_at(&my_x) - my_y * &ED25519_BASEPOINT_POINT;
             if !diff.is_identity() {
-                println!("{} share incorrect", self.my_moniker);
-                return Err(());
+                anyhow::bail!("my share verification failed");
             }
 
             self.my_share = Some(*my_y);
-            //println!("{} share: {}", self.my_moniker, hex::encode(self.my_share.unwrap().as_bytes()));
-
             Ok(())
             
         }
 
-        pub fn import_shares(&mut self, all_datas: &HashMap<String, InitPubData>, all_partial_shares: &HashMap<String, HashMap<String, Vec<u8>>>) -> Result<(), ()> {
+        pub fn import_shares(&mut self, all_datas: &HashMap<String, InitPubData>, all_partial_shares: &HashMap<String, HashMap<String, Vec<u8>>>) -> anyhow::Result<()> {
 
-            let sh = self.shared.as_ref().unwrap();
+            let sh = self.get_common_state()?;
             let m = sh.pub_coeffs.len();
             
             let sks = self.get_my_keys(m);
@@ -977,37 +988,33 @@ mod sss {
                     continue;
                 }
 
-                let partial_shares = match all_partial_shares.get(moniker) {
-                    Some(x) => x,
-                    None => {
-                        return Err(()); // peer's shares are missing
-                    }
-                };
+                let share_for_me = {
 
-                let my_share = match partial_shares.get(&self.my_moniker) {
-                    Some(x) => x,
-                    None => {
-                        return Err(()); // no share for me
-                    }
-                };
+                    let partial_shares = match all_partial_shares.get(moniker) {
+                        Some(x) => x,
+                        None => {
+                            anyhow::bail!("no shares");
+                        }
+                    };
 
-                let pk = curve25519_dalek::edwards::CompressedEdwardsY(data.pub_coeffs[0].to_bytes()).decompress().unwrap();
-                let plaintext = match dh_decrypt(&sks[0], &pk, my_share)
-                {
-                    Some(x) => x,
-                    None => {
-                        return Err(());
-                    }
-                };
+                    let my_share = match partial_shares.get(&self.my_moniker) {
+                        Some(x) => x,
+                        None => {
+                            anyhow::bail!("no share for me");
+                        }
+                    };
 
-                let y_bytes: [u8;32] = match plaintext.as_slice().try_into() {
-                    Ok(x) => x,
-                    Err(_) => {
-                        return Err(());
-                    }
-                };
+                    let pk = Self::decode_point(&data.pub_coeffs[0].to_bytes())?;
+                    let plaintext = dh_decrypt(&sks[0], &pk, my_share)?;
 
-                my_y += Scalar::from_bytes_mod_order(y_bytes);
+                    let y_bytes: [u8;32] = plaintext.as_slice().try_into()?;
+
+                    Ok::<Scalar, anyhow::Error>(Scalar::from_bytes_mod_order(y_bytes))
+
+                }.context(format!("shares from {}", moniker))?;
+
+
+                my_y += share_for_me;
 
 
             }
@@ -1015,12 +1022,12 @@ mod sss {
             self.import_my_share_raw(&my_x, &my_y)
         }
 
-        fn get_coeff(&self, x: &Scalar, quorum: &HashSet<String>) -> Option<Scalar>
+        fn get_coeff(&self, x: &Scalar, quorum: &HashSet<String>) -> anyhow::Result<Scalar>
         {
-            let sh = self.shared.as_ref().unwrap();
+            let sh = self.get_common_state()?;
             let m = sh.pub_coeffs.len();
             if m != quorum.len() {
-                return None;
+                return Err(anyhow::anyhow!("incorrect quorum {}, should be {}", quorum.len(), m));
             }
 
             let mut nom = Scalar::from(1u8);
@@ -1039,24 +1046,19 @@ mod sss {
                 }
             }
 
-            if is_part {
-                Some(nom * denom.invert())
-            } else {
-                None
+            if !is_part {
+                return Err(anyhow::anyhow!("I'm not a part of the quorum"));
             }
+
+            Ok(nom * denom.invert())
         }
 
 
-        fn get_partial_sig_ex(&self, x: &Scalar, total_nonce_bytes: &[u8;32], msg: &[u8], quorum: &HashSet<String>) -> Option<Scalar>
+        fn get_partial_sig_ex(&self, x: &Scalar, total_nonce_bytes: &[u8;32], msg: &[u8], quorum: &HashSet<String>) -> anyhow::Result<Scalar>
         {
-            let my_sk = match self.get_coeff(x, quorum) {
-                Some(k) => self.my_share.unwrap() * k,
-                None => {
-                    return None;
-                }
-            };
+            let my_sk = self.get_coeff(x, quorum)? * self.get_my_share()?;
             
-            let sh = self.shared.as_ref().unwrap();
+            let sh = self.get_common_state()?;
             let total_pubkey = sh.evaluate_at(x);
 
             let e = ed25519_challenge_scalar(
@@ -1064,33 +1066,21 @@ mod sss {
                 &total_pubkey.compress().to_bytes(),
                 msg);
 
-            Some(my_sk * e)
+            Ok(my_sk * e)
         }
     
-        pub fn get_partial_sig(&self, total_nonce_bytes: &[u8;32], msg: &[u8], quorum: &HashSet<String>) -> Option<Scalar>
+        pub fn get_partial_sig(&self, total_nonce_bytes: &[u8;32], msg: &[u8], quorum: &HashSet<String>) -> anyhow::Result<Scalar>
         {
             self.get_partial_sig_ex(&Scalar::zero(), total_nonce_bytes, msg, quorum)
         }
 
-        pub fn get_total_nonce_and_quorum(pub_nonces: &HashMap<String, Vec<u8>>) -> Option<([u8; 32], HashSet<String>)> {
+        pub fn get_total_nonce_and_quorum(pub_nonces: &HashMap<String, Vec<u8>>) -> anyhow::Result<([u8; 32], HashSet<String>)> {
             let mut total_nonce = EdwardsPoint::identity();
             let mut quorum = HashSet::new();
 
             for (moniker, nonce_bytes) in pub_nonces {
 
-                let buf: [u8; 32] = match nonce_bytes.as_slice().try_into() {
-                    Ok(x) => x,
-                    Err(_) => {
-                        return None;
-                    }
-                };
-
-                let pub_nonce = match curve25519_dalek::edwards::CompressedEdwardsY(buf).decompress() {
-                    Some(x) => x,
-                    None => {
-                        return None;
-                    }
-                };
+                let pub_nonce = Self::decode_point(nonce_bytes).context(format!("nonce from {}", moniker))?;
 
                 total_nonce += pub_nonce;
 
@@ -1100,7 +1090,7 @@ mod sss {
 
             let total_nonce_bytes: [u8; 32] = *total_nonce.compress().as_bytes();
 
-            Some((total_nonce_bytes, quorum))
+            Ok((total_nonce_bytes, quorum))
 
         }
 
@@ -1119,16 +1109,11 @@ mod sss {
             h
         }
 
-        pub fn get_new_actor_partial_share_plain(&self, other_moniker: &str, quorum: &HashSet<String>) -> Option<Scalar>
+        pub fn get_new_actor_partial_share_plain(&self, other_moniker: &str, quorum: &HashSet<String>) -> anyhow::Result<Scalar>
         {
-            let sh = self.shared.as_ref().unwrap();
-            let my_share = self.my_share.as_ref().unwrap();
-            let mut res = match self.get_coeff(&Self::get_x_raw(other_moniker), quorum) {
-                Some(k) => my_share * k,
-                None => {
-                    return None;
-                }
-            };
+            let sh = self.get_common_state()?;
+            let my_share = self.get_my_share()?;
+            let mut res = self.get_coeff(&Self::get_x_raw(other_moniker), quorum)? * my_share;
 
             let ceremony_unique: [u8;32] = {
 
@@ -1161,37 +1146,27 @@ mod sss {
                 }
             }
             
-            Some(res)
+            Ok(res)
         }
 
-        pub fn get_new_actor_partial_share(&self, other_moniker: &str, other_pk: &PublicKey, quorum: &HashSet<String>) -> Option<Vec<u8>>
+        pub fn get_new_actor_partial_share(&self, other_moniker: &str, other_pk: &PublicKey, quorum: &HashSet<String>) -> anyhow::Result<Vec<u8>>
         {
-            let plain = match self.get_new_actor_partial_share_plain(other_moniker, quorum) {
-                Some(x) => x,
-                None => {
-                    return None;
-                }
-            };
+            let plain = self.get_new_actor_partial_share_plain(other_moniker, quorum)?;
 
-            let pk = match curve25519_dalek::edwards::CompressedEdwardsY(other_pk.to_bytes()).decompress() {
-                Some(x) => x,
-                None => {
-                    return None;
-                }
-            };
+            let pk = Self::decode_point(&other_pk.to_bytes()).context("other actor key")?;
 
-            Some(dh_encrypt(self.my_share.as_ref().unwrap(), &pk, plain.as_bytes()))
+            dh_encrypt(self.get_my_share()?, &pk, plain.as_bytes())
         }
 
-        pub fn get_new_actor_pk(&self) -> PublicKey {
-            let sh = self.shared.as_ref().unwrap();
+        pub fn get_new_actor_pk(&self) -> anyhow::Result<PublicKey> {
+            let sh = self.get_common_state()?;
             let sk = self.generate_init_key_raw(sh.pub_coeffs.len(), 0);
-            PublicKey::from(&sk)
+            Ok(PublicKey::from(&sk))
         }
 
-        pub fn import_new_actor_partial_shares(&mut self, encrypted_shares: &HashMap<String, Vec<u8>>) -> Result<(), ()> {
+        pub fn import_new_actor_partial_shares(&mut self, encrypted_shares: &HashMap<String, Vec<u8>>) -> anyhow::Result<()> {
 
-            let sh = self.shared.as_ref().unwrap();
+            let sh = self.get_common_state()?;
             let sk = self.generate_init_key_raw(sh.pub_coeffs.len(), 0);
             let sc = Self::secret_key_to_scalar(&sk);
             
@@ -1199,22 +1174,17 @@ mod sss {
 
             for (moniker, encrypted_share) in encrypted_shares.iter() {
 
-                let peer_pubkey = sh.evaluate_at(&Self::get_x_raw(moniker));
-                let plaintext = match dh_decrypt(&sc, &peer_pubkey, encrypted_share) {
-                    Some(x) => x,
-                    None => {
-                        return Err(());
-                    }
-                };
+                let decoded_share = {
 
-                let y_bytes: [u8;32] = match plaintext.as_slice().try_into() {
-                    Ok(x) => x,
-                    Err(_) => {
-                        return Err(());
-                    }
-                };
+                    let peer_pubkey = sh.evaluate_at(&Self::get_x_raw(moniker));
+                    let plaintext = dh_decrypt(&sc, &peer_pubkey, encrypted_share)?;
+                    let y_bytes: [u8;32] = plaintext.as_slice().try_into()?;
+                    Ok::<Scalar, anyhow::Error>(Scalar::from_bytes_mod_order(y_bytes))
 
-                my_y += Scalar::from_bytes_mod_order(y_bytes);
+                }.context(format!("shares from {}", moniker))?;
+
+
+                my_y += decoded_share;
 
             }
 
@@ -1222,7 +1192,7 @@ mod sss {
 
         }
 
-        fn import_my_share(&mut self, my_y: &Scalar) -> Result<(), ()> {
+        fn import_my_share(&mut self, my_y: &Scalar) -> anyhow::Result<()> {
             self.import_my_share_raw(&Self::get_x_raw(&self.my_moniker), my_y)
             
         }
@@ -1322,7 +1292,7 @@ mod sss {
                 println!("B+C verify result: {:?}", shared_pubkey.verify_strict(msg, &sig_obj));
 
                 // add David
-                let pk_david = david.get_new_actor_pk();
+                let pk_david = david.get_new_actor_pk().unwrap();
                 let mut all_shares = HashMap::new();
                 all_shares.insert(bob.my_moniker.clone(), bob.get_new_actor_partial_share(&david.my_moniker, &pk_david, &quorum).unwrap());
                 all_shares.insert(charlie.my_moniker.clone(), charlie.get_new_actor_partial_share(&david.my_moniker, &pk_david, &quorum).unwrap());
@@ -1341,8 +1311,8 @@ mod sss {
 }
 
 
+fn main() -> anyhow::Result<()> {
 
-fn main() {
     //sss::test();
     
     let cli = Cli::parse();
@@ -1350,7 +1320,9 @@ fn main() {
     match cli.command {
         Commands::Rand(rand_args) => {
             let mut data = vec![0u8; rand_args.bytes];
-            getrandom::getrandom(&mut data).unwrap();
+            getrandom::getrandom(&mut data)
+                .map_err(|_| anyhow::anyhow!("getrandom failed"))?;
+
             println!("{}", hex::encode(data));
         }
         Commands::GenerateKey(args) => {
@@ -1362,14 +1334,18 @@ fn main() {
             let mut key = dh_get_key(&args);
             let data = read_blob(&args.data);
 
-            let res = key.encrypt([&[]], &data).unwrap();
+            let res = key.encrypt([&[]], &data)
+                .map_err(|_| anyhow::anyhow!("aes_encrypt failed"))?;
+
             println!("{}", hex::encode(res));
         }
         Commands::Decrypt(args) => {
             let mut key = dh_get_key(&args);
             let data = read_blob(&args.data);
 
-            let res = key.decrypt([&[]], &data).unwrap();
+            let res = key.decrypt([&[]], &data)
+                .map_err(|_| anyhow::anyhow!("aes_decrypt failed"))?;
+
             println!("{}", hex::encode(res));
         }
 
@@ -1416,8 +1392,8 @@ fn main() {
                 panic!("Encrypted data too short");
             }
 
-            let sender_pk_bytes: [u8; 32] = blob[0..32].try_into().unwrap();
-            let iv_bytes: [u8; 12] = blob[32..44].try_into().unwrap();
+            let sender_pk_bytes: [u8; 32] = blob[0..32].try_into()?;
+            let iv_bytes: [u8; 12] = blob[32..44].try_into()?;
             let ciphertext = &blob[44..];
 
             let sender_pk = x25519_dalek::PublicKey::from(sender_pk_bytes);
@@ -1447,7 +1423,7 @@ fn main() {
                     if state.load_shared().is_ok() {
                         println!("Initialization ceremony complete.");
 
-                        let (m, pk) = state.get_pub_params_strict();
+                        let (m, pk) = state.get_pub_params()?;
 
                         println!("M = {}", m);
                         println!("Shared Pubkey = {}", hex::encode(pk));
@@ -1474,13 +1450,13 @@ fn main() {
         Commands::SssInitialize(args) => {
 
             let state = sss::State::new(args.moniker);
-            state.save_private().unwrap();
+            state.save_private()?;
 
         }
 
         Commands::SssInitialPubData(args) => {
 
-            let state = sss::State::load_private_only().unwrap();
+            let state = sss::State::load_private_only()?;
             let keys = state.generate_keys(args.m);
 
             let wrapper = sss::InitPubDataEntry {
@@ -1488,37 +1464,37 @@ fn main() {
                 data: keys,
             };
 
-            let json = serde_json::to_string(&wrapper).unwrap();
+            let json = serde_json::to_string(&wrapper)?;
             println!("{json}");
         }
 
         Commands::SssInitCommon(args) => {
 
-            let mut state = sss::State::load_private_only().unwrap();
-            let pub_datas: sss::AllInitPubData = serde_json::from_str(&args.pub_datas).unwrap();
+            let mut state = sss::State::load_private_only()?;
+            let pub_datas: sss::AllInitPubData = serde_json::from_str(&args.pub_datas)?;
 
             let mut datas: HashMap<String, sss::InitPubData> = HashMap::new();
             for entry in pub_datas.all {
                 datas.insert(entry.moniker, entry.data);
             }
 
-            let my_res = state.init_common(&datas).unwrap();
-            state.save_shared().unwrap();
+            let my_res = state.init_common(&datas)?;
+            state.save_shared()?;
 
             let my_entry = sss::PartialSharesEntry {
                 moniker: state.my_moniker,
                 data: my_res,                
             };
 
-            let json = serde_json::to_string(&my_entry).unwrap();
+            let json = serde_json::to_string(&my_entry)?;
             println!("{json}");
         }
 
         Commands::SssInitMyShare(args) => {
 
-            let mut state = sss::State::load_full().unwrap();
-            let pub_datas: sss::AllInitPubData = serde_json::from_str(&args.pub_datas).unwrap();
-            let partial_shares: sss::AllPartialShares = serde_json::from_str(&args.partial_shares).unwrap();
+            let mut state = sss::State::load_full()?;
+            let pub_datas: sss::AllInitPubData = serde_json::from_str(&args.pub_datas)?;
+            let partial_shares: sss::AllPartialShares = serde_json::from_str(&args.partial_shares)?;
 
             let mut datas: HashMap<String, sss::InitPubData> = HashMap::new();
             for entry in pub_datas.all {
@@ -1530,8 +1506,8 @@ fn main() {
                 partial_shares_map.insert(entry.moniker, entry.data);
             }
 
-            state.import_shares(&datas, &partial_shares_map).unwrap();
-            state.save_private().unwrap();
+            state.import_shares(&datas, &partial_shares_map)?;
+            state.save_private()?;
         }
 
         Commands::SssGetNonce => {
@@ -1545,28 +1521,31 @@ fn main() {
         }
 
         Commands::SssSign(args) => {
-            let state = sss::State::load_full().unwrap();
+            let state = sss::State::load_full()?;
 
-            let msg = hex::decode(args.message) .unwrap();
-            let pub_nonces: sss::PubNonces = serde_json::from_str(&args.pub_nonces).unwrap();
-            let mut partial_sigs: sss::PartialSigs = serde_json::from_str(&args.partial_sigs).unwrap();
+            let msg = hex::decode(args.message) ?;
+            let pub_nonces: sss::PubNonces = serde_json::from_str(&args.pub_nonces)?;
+            let mut partial_sigs: sss::PartialSigs = serde_json::from_str(&args.partial_sigs)?;
 
-            let (total_nonce_bytes, quorum) = sss::State::get_total_nonce_and_quorum(&pub_nonces.nonces).unwrap();
+            let (total_nonce_bytes, quorum) = sss::State::get_total_nonce_and_quorum(&pub_nonces.nonces)?;
 
 
             if partial_sigs.sigs.contains_key(&state.my_moniker) {
                 println!("already included");
             } else
             {
-                let mut res = state.get_partial_sig(&total_nonce_bytes, &msg, &quorum).unwrap();
+                let mut res = state.get_partial_sig(&total_nonce_bytes, &msg, &quorum)?;
 
-                let my_nonce: [u8; 32] = base64::decode(args.my_nonce).unwrap().try_into().unwrap();
+                let my_nonce: [u8; 32] = BASE64.decode(args.my_nonce)
+                    .map_err(|_| anyhow::anyhow!("BASE64 decode failed"))?
+                    .as_slice().try_into()?;
+
                 res += Scalar::from_bytes_mod_order(my_nonce);
 
                 partial_sigs.sigs.insert(state.my_moniker.clone(), res.as_bytes().to_vec());
 
 
-                let json = serde_json::to_string(&partial_sigs).unwrap();
+                let json = serde_json::to_string(&partial_sigs)?;
                 println!("sigs = {}", json);
             }
 
@@ -1576,7 +1555,7 @@ fn main() {
                 let mut sig_k = Scalar::zero();
 
                 for (_, sk_vec) in partial_sigs.sigs.iter() {
-                    let sk_bytes: [u8; 32] = sk_vec.as_slice().try_into().unwrap();
+                    let sk_bytes: [u8; 32] = sk_vec.as_slice().try_into()?;
                     sig_k += Scalar::from_bytes_mod_order(sk_bytes);
                 }
                 
@@ -1586,9 +1565,9 @@ fn main() {
 
 
                 // verify signature
-                let sig_obj = ed25519_dalek::Signature::from_bytes(sig_bytes.as_slice()).unwrap();
+                let sig_obj = ed25519_dalek::Signature::from_bytes(sig_bytes.as_slice())?;
 
-                let shared_pubkey = ed25519_dalek::PublicKey::from_bytes(&state.get_pub_params_strict().1).unwrap();
+                let shared_pubkey = ed25519_dalek::PublicKey::from_bytes(&state.get_pub_params()?.1)?;
                 let verify_result = shared_pubkey.verify_strict(&msg, &sig_obj);
 
                 if let Err(e) = verify_result {
@@ -1611,4 +1590,6 @@ fn main() {
         }
 
     }
+
+    Ok(())
 }
