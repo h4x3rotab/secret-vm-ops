@@ -18,6 +18,7 @@ use aes_gcm::{
 use aes_siv::siv::Aes128Siv;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use clap::{Parser, Subcommand};
+use curve25519_dalek::scalar::Scalar;
 use rand::RngCore;
 use std::convert::TryInto;
 use sha2::Digest;
@@ -43,6 +44,8 @@ enum Commands {
     SssInitialPubData(SssInitialPubDataArgs),
     SssInitCommon(SssInitCommonArgs),
     SssInitMyShare(SssInitMyShareArgs),
+    SssGetNonce,
+    SssSign(SssSignArgs),
 }
 
 #[derive(Parser)]
@@ -109,6 +112,18 @@ struct SssInitMyShareArgs {
     partial_shares: String,
 }
 
+#[derive(Parser)]
+struct SssSignArgs {
+    #[arg(long)]
+    message: String,
+    #[arg(long)]
+    my_nonce: String,
+    #[arg(long)]
+    pub_nonces: String,
+    #[arg(long)]
+    partial_sigs: String,
+}
+
 fn generate_sk(seed: &String) -> x25519_dalek::StaticSecret {
     let buf = match hex::decode(seed) {
         Ok(buf) => buf,
@@ -168,7 +183,7 @@ mod sss {
     use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
     use curve25519_dalek::edwards::EdwardsPoint;
     use curve25519_dalek::scalar::Scalar;
-    use curve25519_dalek::traits::IsIdentity;
+    use curve25519_dalek::traits::{Identity, IsIdentity};
 
     use ed25519_dalek::Signer;
     use Aes256Gcm;
@@ -524,6 +539,24 @@ mod sss {
     #[derive(Serialize, Deserialize)]
     pub struct AllPartialShares {
         pub all: Vec<PartialSharesEntry>,
+    }    
+
+    #[derive(Serialize, Deserialize)]
+    pub struct PubNonces {
+         #[serde(
+        serialize_with = "map_bytes_to_base64",
+        deserialize_with = "map_bytes_from_base64"
+        )]
+        pub nonces: HashMap<String, Vec<u8>>,
+    }    
+
+    #[derive(Serialize, Deserialize)]
+    pub struct PartialSigs {
+         #[serde(
+        serialize_with = "map_bytes_to_base64",
+        deserialize_with = "map_bytes_from_base64"
+        )]
+        pub sigs: HashMap<String, Vec<u8>>,
     }    
 
     impl InitPubData
@@ -1036,7 +1069,39 @@ mod sss {
     
         pub fn get_partial_sig(&self, total_nonce_bytes: &[u8;32], msg: &[u8], quorum: &HashSet<String>) -> Option<Scalar>
         {
-            self.get_partial_sig_ex(&Scalar::from(0_u8), total_nonce_bytes, msg, quorum)
+            self.get_partial_sig_ex(&Scalar::zero(), total_nonce_bytes, msg, quorum)
+        }
+
+        pub fn get_total_nonce_and_quorum(pub_nonces: &HashMap<String, Vec<u8>>) -> Option<([u8; 32], HashSet<String>)> {
+            let mut total_nonce = EdwardsPoint::identity();
+            let mut quorum = HashSet::new();
+
+            for (moniker, nonce_bytes) in pub_nonces {
+
+                let buf: [u8; 32] = match nonce_bytes.as_slice().try_into() {
+                    Ok(x) => x,
+                    Err(_) => {
+                        return None;
+                    }
+                };
+
+                let pub_nonce = match curve25519_dalek::edwards::CompressedEdwardsY(buf).decompress() {
+                    Some(x) => x,
+                    None => {
+                        return None;
+                    }
+                };
+
+                total_nonce += pub_nonce;
+
+                quorum.insert(moniker.clone());
+
+            }
+
+            let total_nonce_bytes: [u8; 32] = *total_nonce.compress().as_bytes();
+
+            Some((total_nonce_bytes, quorum))
+
         }
 
         fn get_ceremony_unique(sh: &CommonState, quorum: &HashSet<String>) -> sha2::Sha256 {
@@ -1467,9 +1532,82 @@ fn main() {
 
             state.import_shares(&datas, &partial_shares_map).unwrap();
             state.save_private().unwrap();
+        }
+
+        Commands::SssGetNonce => {
+            let mut rng = rand::rngs::OsRng;
+            let sk = curve25519_dalek::scalar::Scalar::random(&mut rng);
+            let pk = sk * &curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
+
+            println!("nonce_priv = {}", BASE64.encode(sk.as_bytes()));
+            println!("nonce_pub = {}", BASE64.encode(pk.compress().as_bytes()));
+
+        }
+
+        Commands::SssSign(args) => {
+            let state = sss::State::load_full().unwrap();
+
+            let msg = hex::decode(args.message) .unwrap();
+            let pub_nonces: sss::PubNonces = serde_json::from_str(&args.pub_nonces).unwrap();
+            let mut partial_sigs: sss::PartialSigs = serde_json::from_str(&args.partial_sigs).unwrap();
+
+            let (total_nonce_bytes, quorum) = sss::State::get_total_nonce_and_quorum(&pub_nonces.nonces).unwrap();
 
 
-            //HashMap<String, HashMap<String, Vec<u8>>>
+            if partial_sigs.sigs.contains_key(&state.my_moniker) {
+                println!("already included");
+            } else
+            {
+                let mut res = state.get_partial_sig(&total_nonce_bytes, &msg, &quorum).unwrap();
+
+                let my_nonce: [u8; 32] = base64::decode(args.my_nonce).unwrap().try_into().unwrap();
+                res += Scalar::from_bytes_mod_order(my_nonce);
+
+                partial_sigs.sigs.insert(state.my_moniker.clone(), res.as_bytes().to_vec());
+
+
+                let json = serde_json::to_string(&partial_sigs).unwrap();
+                println!("sigs = {}", json);
+            }
+
+            if partial_sigs.sigs.len() == pub_nonces.nonces.len() {
+
+                // assemble and check the signature
+                let mut sig_k = Scalar::zero();
+
+                for (_, sk_vec) in partial_sigs.sigs.iter() {
+                    let sk_bytes: [u8; 32] = sk_vec.as_slice().try_into().unwrap();
+                    sig_k += Scalar::from_bytes_mod_order(sk_bytes);
+                }
+                
+                let mut sig_bytes = [0u8; 64];
+                sig_bytes[..32].copy_from_slice(&total_nonce_bytes);
+                sig_bytes[32..].copy_from_slice(&sig_k.to_bytes());
+
+
+                // verify signature
+                let sig_obj = ed25519_dalek::Signature::from_bytes(sig_bytes.as_slice()).unwrap();
+
+                let shared_pubkey = ed25519_dalek::PublicKey::from_bytes(&state.get_pub_params_strict().1).unwrap();
+                let verify_result = shared_pubkey.verify_strict(&msg, &sig_obj);
+
+                if let Err(e) = verify_result {
+                    println!("sig_error: {}", e);
+                } else {
+                    println!("full_signature: {}", hex::encode(sig_bytes));
+                }
+
+            }
+
+
+
+            //args.pub_nonces
+
+            //get_partial_sig(&self, total_nonce_bytes: &[u8;32], msg: &[u8], quorum: &HashSet<String>) -> Option<Scalar>
+
+
+            //state.get_partial_sig(total_nonce_bytes, msg, quorum)
+
         }
 
     }
