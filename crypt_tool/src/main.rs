@@ -39,6 +39,7 @@ enum Commands {
     DecryptDstackEnv(DecryptDstackEnvArgs),
     SssInitialize(SssInitializeArgs),
     SssInitialPubData(SssInitialPubDataArgs),
+    SssInitCommon(SssInitCommonArgs),
 }
 
 #[derive(Parser)]
@@ -91,6 +92,11 @@ struct SssInitialPubDataArgs {
     m: usize,
 }
 
+#[derive(Parser)]
+struct SssInitCommonArgs {
+    #[arg(long)]
+    all: String,
+}
 
 fn generate_sk(seed: &String) -> x25519_dalek::StaticSecret {
     let buf = match hex::decode(seed) {
@@ -443,12 +449,17 @@ mod sss {
         pops: Vec<Signature>,
     }
 
-    #[derive(Serialize)]
-    pub struct InitPubDataWrapper<'a> {
-        pub moniker: &'a str,
+    #[derive(Serialize, Deserialize)]
+    pub struct InitPubDataEntry {
+        pub moniker: String,
         #[serde(flatten)]
-        pub data: &'a InitPubData,
+        pub data: InitPubData,
     }
+
+    #[derive(Serialize, Deserialize)]
+    pub struct AllInitPubData {
+        pub all: Vec<InitPubDataEntry>,
+    }    
 
     impl InitPubData
     {
@@ -636,7 +647,7 @@ mod sss {
                     public: pk
                 };
 
-                println!("generated key: {}", hex::encode(kp.public.to_bytes()));
+                //println!("generated key: {}", hex::encode(kp.public.to_bytes()));
 
                 res.pub_coeffs.push(kp.public);
                 res.pops.push(kp.sign(&[]));
@@ -684,10 +695,26 @@ mod sss {
             Self::get_x_raw(&self.my_moniker)
         }
 
-        pub fn init_common(&mut self, m: usize, all_datas: &HashMap<String, InitPubData>) -> Result<HashMap<String, Vec<u8>>, ()> {
+        pub fn init_common(&mut self, all_datas: &HashMap<String, InitPubData>) -> Result<HashMap<String, Vec<u8>>, ()> {
 
             if let None = all_datas.get(&self.my_moniker) {
                 return Err(()); // I'm not a part of the quorum!
+            }
+
+            // determine m
+            let mut m: usize = 0;
+            for (_, data) in all_datas.iter() {
+
+                if m == 0 {
+                    m = data.pub_coeffs.len();
+                    if m == 0 {
+                        return Err(());
+                    }
+                } else {
+                    if data.pub_coeffs.len() != m {
+                        return Err(());
+                    }
+                }
             }
 
             let sks = self.get_my_keys(m);
@@ -736,7 +763,7 @@ mod sss {
                     let x = Self::get_x_raw(moniker);
                     let partial_share = Self::calculate_partial_at(&x, &sks);
 
-                    println!("{} share for {}: {}", self.my_moniker, moniker, hex::encode(&partial_share.to_bytes()));
+                    //println!("{} share for {}: {}", self.my_moniker, moniker, hex::encode(&partial_share.to_bytes()));
 
                     dh_encrypt(&sks[0], &peer_pk.unwrap(), &partial_share.to_bytes())
 
@@ -1022,10 +1049,10 @@ mod sss {
             all_datas.insert(charlie.my_moniker.clone(), charlie.generate_keys(2));
 
             let mut all_partial_shares = HashMap::new();
-            all_partial_shares.insert(alice.my_moniker.clone(), alice.init_common(2, &all_datas).unwrap());
+            all_partial_shares.insert(alice.my_moniker.clone(), alice.init_common(&all_datas).unwrap());
 
-            all_partial_shares.insert(bob.my_moniker.clone(), bob.init_common(2, &all_datas).unwrap());
-            all_partial_shares.insert(charlie.my_moniker.clone(), charlie.init_common(2, &all_datas).unwrap());
+            all_partial_shares.insert(bob.my_moniker.clone(), bob.init_common(&all_datas).unwrap());
+            all_partial_shares.insert(charlie.my_moniker.clone(), charlie.init_common(&all_datas).unwrap());
 
             alice.import_shares(&all_datas, &all_partial_shares).unwrap();
             bob.import_shares(&all_datas, &all_partial_shares).unwrap();
@@ -1121,7 +1148,7 @@ mod sss {
 
 
 fn main() {
-    sss::test();
+    //sss::test();
     
     let cli = Cli::parse();
 
@@ -1228,15 +1255,38 @@ fn main() {
             let state = sss::State::load().unwrap();
             let keys = state.generate_keys(args.m);
 
-            let wrapper = sss::InitPubDataWrapper {
-                moniker: &state.my_moniker,
-                data: &keys,
+            let wrapper = sss::InitPubDataEntry {
+                moniker: state.my_moniker,
+                data: keys,
             };
 
             let json = serde_json::to_string(&wrapper).unwrap();
             println!("{json}");
+        }
+
+        Commands::SssInitCommon(args) => {
+
+            let mut state = sss::State::load().unwrap();
+            let mut datas: std::collections::HashMap<String, sss::InitPubData> = std::collections::HashMap::new();
+
+            let parsed: sss::AllInitPubData = serde_json::from_str(&args.all).unwrap();
+
+            for entry in parsed.all {
+                println!("moniker = {}", entry.moniker);
+                datas.insert(entry.moniker, entry.data);
+            }
+
+            state.init_common(&datas).unwrap();
+
+            state.save_shared().unwrap();
+
+            // let keys = state.generate_keys(args.m);
+
+            // let json_obj = serde_json::from_str(&args.all_datas).unwrap();
 
 
+            // let json = serde_json::to_string(&wrapper).unwrap();
+            // println!("{json}");
         }
 
     }
