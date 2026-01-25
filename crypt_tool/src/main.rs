@@ -38,6 +38,7 @@ enum Commands {
     Decrypt(EncryptArgs),
     EncryptDstackEnv(EncryptDstackEnvArgs),
     DecryptDstackEnv(DecryptDstackEnvArgs),
+    SssInfo,
     SssInitialize(SssInitializeArgs),
     SssInitialPubData(SssInitialPubDataArgs),
     SssInitCommon(SssInitCommonArgs),
@@ -578,6 +579,18 @@ mod sss {
             
         }
 
+        pub fn have_shared(&self) -> bool {
+            self.shared.is_some()
+        }
+
+        pub fn have_my_share(&self) -> bool {
+            self.my_share.is_some()
+        }
+
+        pub fn get_pub_params_strict(&self) -> (usize, [u8; 32]) {
+            let sh = self.shared.as_ref().unwrap();
+            (sh.pub_coeffs.len(), sh.pub_coeffs[0].compress().as_bytes().clone())
+        }
 
         pub fn save_private(&self) -> std::io::Result<()> {
 
@@ -663,16 +676,28 @@ mod sss {
                 String::from_utf8(buf).map_err(|e| Error::new(ErrorKind::InvalidData, e))
             }?;
 
+            let mut flag = [0_u8];
+            reader.read_exact(&mut flag)?;
+
+            let my_share = if 1 & flag[0] != 0 {
+                let mut buf = [0_u8; 32];
+                reader.read_exact(&mut buf)?;
+                Some(Scalar::from_bytes_mod_order(buf))
+
+            } else {
+                None
+            };
+
+
             Ok(State {
                 my_seed: seed,
                 my_moniker: moniker,
                 shared: None,
-                my_share: None,
+                my_share: my_share,
             })
         }
 
-        pub fn load_full() -> std::io::Result<State> {
-            let mut me = Self::load_private_only()?;
+        pub fn load_shared(&mut self) -> std::io::Result<()> {
 
             let mut reader = Self::load_preffix(FILE_SHARED)?;
 
@@ -695,9 +720,15 @@ mod sss {
 
                 }
 
-                me.shared = Some(shared);
+                self.shared = Some(shared);
             }
 
+            Ok(())
+        }
+
+        pub fn load_full() -> std::io::Result<State> {
+            let mut me = Self::load_private_only()?;
+            me.load_shared()?;
             Ok(me)
         }
 
@@ -1340,6 +1371,39 @@ fn main() {
                 "{}",
                 String::from_utf8(plaintext).expect("decrypted data is not valid utf8")
             );
+        }
+
+        Commands::SssInfo => {
+
+            match sss::State::load_private_only() {
+                Ok(mut state) => {
+
+                    println!("Moniker: {}", state.my_moniker);
+                    if state.load_shared().is_ok() {
+                        println!("Initialization ceremony complete.");
+
+                        let (m, pk) = state.get_pub_params_strict();
+
+                        println!("M = {}", m);
+                        println!("Shared Pubkey = {}", hex::encode(pk));
+
+                        if state.have_my_share() {
+                            println!("My share initialized");
+                        } else {
+                            println!("My share NOT initialized");
+                        }
+
+                    } else {
+
+                    }
+
+
+                }
+                Err(_) => {
+                    println!("Not initialized");
+                }
+            };
+
         }
 
         Commands::SssInitialize(args) => {
