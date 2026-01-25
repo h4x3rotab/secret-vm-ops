@@ -9,6 +9,7 @@ extern crate sha2;
 extern crate x25519_dalek;
 extern crate curve25519_dalek;
 extern crate ed25519_dalek;
+extern crate serde;
 
 use aes_gcm::{
     aead::{Aead, KeyInit},
@@ -36,6 +37,8 @@ enum Commands {
     Decrypt(EncryptArgs),
     EncryptDstackEnv(EncryptDstackEnvArgs),
     DecryptDstackEnv(DecryptDstackEnvArgs),
+    SssInitialize(SssInitializeArgs),
+    SssInitialPubData(SssInitialPubDataArgs),
 }
 
 #[derive(Parser)]
@@ -75,6 +78,19 @@ struct DecryptDstackEnvArgs {
     #[arg(short = 'd', long)]
     data: String,
 }
+
+#[derive(Parser)]
+struct SssInitializeArgs {
+    #[arg(long)]
+    moniker: String,
+}
+
+#[derive(Parser)]
+struct SssInitialPubDataArgs {
+    #[arg(long)]
+    m: usize,
+}
+
 
 fn generate_sk(seed: &String) -> x25519_dalek::StaticSecret {
     let buf = match hex::decode(seed) {
@@ -142,6 +158,177 @@ mod sss {
     use aes_gcm::KeyInit;
     use aes_gcm::aead::Aead;
     use std::convert::TryInto;
+    use std::io::{Write, Read};
+    use std::fs::File;
+
+    use std::io::ErrorKind;
+    use std::io::Error;
+
+    use ed25519_dalek::{PublicKey, Signature};
+
+    use serde::{Deserialize, Serialize};
+    use serde::{Deserializer, Serializer};
+
+    use base64::engine::general_purpose;
+    use base64::Engine;
+
+    mod public_key_b64 {
+        use super::*;
+
+        pub fn serialize<S>(pk: &PublicKey, s: S) -> Result<S::Ok, S::Error>
+        where
+            S: Serializer,
+        {
+            let b64 = general_purpose::STANDARD.encode(pk.to_bytes());
+            s.serialize_str(&b64)
+        }
+
+        pub fn deserialize<'de, D>(d: D) -> Result<PublicKey, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            let s = String::deserialize(d)?;
+            let bytes = general_purpose::STANDARD
+                .decode(&s)
+                .map_err(serde::de::Error::custom)?;
+
+            if bytes.len() != 32 {
+                return Err(serde::de::Error::custom("PublicKey must be 32 bytes"));
+            }
+
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&bytes);
+
+            PublicKey::from_bytes(&arr).map_err(serde::de::Error::custom)
+        }
+    }
+
+    mod signature_b64 {
+        use super::*;
+        use base64::{engine::general_purpose, Engine as _};
+        use serde::{Deserialize, Deserializer, Serializer};
+
+        pub fn serialize<S>(sig: &Signature, s: S) -> Result<S::Ok, S::Error>
+        where
+            S: Serializer,
+        {
+            let b64 = general_purpose::STANDARD.encode(sig.to_bytes());
+            s.serialize_str(&b64)
+        }
+
+        pub fn deserialize<'de, D>(d: D) -> Result<Signature, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            let s = String::deserialize(d)?;
+            let bytes = general_purpose::STANDARD
+                .decode(&s)
+                .map_err(serde::de::Error::custom)?;
+
+            if bytes.len() != 64 {
+                return Err(serde::de::Error::custom("Signature must be 64 bytes"));
+            }
+
+            let mut arr = [0u8; 64];
+            arr.copy_from_slice(&bytes);
+
+            Signature::from_bytes(&arr).map_err(serde::de::Error::custom)
+        }
+    }
+
+    mod signatures_b64 {
+        use super::*;
+        use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+        pub fn serialize<S>(sigs: &Vec<Signature>, s: S) -> Result<S::Ok, S::Error>
+        where
+            S: Serializer,
+        {
+            // serialize Vec<Signature> as Vec<String> by reusing signature_b64
+            let encoded: Vec<String> = sigs.iter().map(|sig| {
+                // use a tiny internal serde roundtrip is overkill; just call the same logic:
+                // easiest: call to_bytes + base64 here, but to truly reuse, see Option 2.
+                base64::engine::general_purpose::STANDARD.encode(sig.to_bytes())
+            }).collect();
+
+            encoded.serialize(s)
+        }
+
+        pub fn deserialize<'de, D>(d: D) -> Result<Vec<Signature>, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            let encoded: Vec<String> = Vec::deserialize(d)?;
+            let mut out = Vec::with_capacity(encoded.len());
+
+            for s in encoded {
+                // reuse single-item deserialize by deserializing from a string
+                // (we can just re-run its logic directly to avoid awkward serde plumbing)
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(&s)
+                    .map_err(serde::de::Error::custom)?;
+
+                if bytes.len() != 64 {
+                    return Err(serde::de::Error::custom("Signature must be 64 bytes"));
+                }
+
+                let mut arr = [0u8; 64];
+                arr.copy_from_slice(&bytes);
+
+                let sig = Signature::from_bytes(&arr).map_err(serde::de::Error::custom)?;
+                out.push(sig);
+            }
+
+            Ok(out)
+        }
+    }
+
+    mod public_keys_b64 {
+        use super::*;
+        use base64::{engine::general_purpose, Engine as _};
+        use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+        pub fn serialize<S>(v: &Vec<ed25519_dalek::PublicKey>, s: S) -> Result<S::Ok, S::Error>
+        where
+            S: Serializer,
+        {
+            // Represent as Vec<String> (base64)
+            let b64_vec: Vec<String> = v
+                .iter()
+                .map(|pk| general_purpose::STANDARD.encode(pk.to_bytes()))
+                .collect();
+            b64_vec.serialize(s)
+        }
+
+        pub fn deserialize<'de, D>(d: D) -> Result<Vec<ed25519_dalek::PublicKey>, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            let b64_vec: Vec<String> = Vec::deserialize(d)?;
+            let mut out = Vec::with_capacity(b64_vec.len());
+
+            for s in b64_vec {
+                let bytes = general_purpose::STANDARD
+                    .decode(&s)
+                    .map_err(serde::de::Error::custom)?;
+
+                if bytes.len() != 32 {
+                    return Err(serde::de::Error::custom("PublicKey must be 32 bytes"));
+                }
+
+                let mut arr = [0u8; 32];
+                arr.copy_from_slice(&bytes);
+
+                let pk = ed25519_dalek::PublicKey::from_bytes(&arr)
+                    .map_err(serde::de::Error::custom)?;
+
+                out.push(pk);
+            }
+
+            Ok(out)
+        }
+    }
+
 
     fn ed25519_challenge_scalar(r_bytes: &[u8; 32], a_bytes: &[u8; 32], msg: &[u8]) -> Scalar {
         let mut h = sha2::Sha512::new();
@@ -248,9 +435,19 @@ mod sss {
         }
     }
 
+    #[derive(Serialize, Deserialize)]
     pub struct InitPubData {
-        pub_coeffs: Vec<ed25519_dalek::PublicKey>,
-        pops: Vec<ed25519::Signature>,
+        #[serde(with = "public_keys_b64")]
+        pub_coeffs: Vec<PublicKey>,
+        #[serde(with = "signatures_b64")]
+        pops: Vec<Signature>,
+    }
+
+    #[derive(Serialize)]
+    pub struct InitPubDataWrapper<'a> {
+        pub moniker: &'a str,
+        #[serde(flatten)]
+        pub data: &'a InitPubData,
     }
 
     impl InitPubData
@@ -280,15 +477,120 @@ mod sss {
     pub struct State
     {
         my_seed: [u8;32],
-        my_moniker: String,
+        pub my_moniker: String,
 
         shared: Option<CommonState>,
 
         my_share: Option<Scalar>,
     }
 
+    const SSS_DATA_VER: u32 = 1;
+    const FILE_PRIVATE: &str = "private.sss";
+    const FILE_SHARED: &str = "shared.sss";
+
     impl State
     {
+        pub fn new(moniker: String) -> State {
+            let mut seed = [0u8;32];
+            OsRng.fill_bytes(&mut seed);
+            
+            State {
+                my_seed: seed,
+                my_moniker: moniker,
+                shared: None,
+                my_share: None,
+            }
+            
+        }
+
+
+        pub fn save_private(&self) -> std::io::Result<()> {
+
+            let mut writer = File::create(FILE_PRIVATE)?;
+            writer.write_all(&SSS_DATA_VER.to_le_bytes())?;
+
+            writer.write_all(&self.my_seed)?;
+
+            let moniker_b = self.my_moniker.as_bytes();
+            writer.write_all(&moniker_b.len().to_le_bytes())?;
+            writer.write_all(&moniker_b)?;
+
+
+            if let Some(sk) = self.my_share {
+                writer.write_all(&[1_u8])?;
+                writer.write_all(sk.as_bytes())?;
+            } else {
+                writer.write_all(&[0_u8])?;
+            }
+
+            Ok(())
+        }
+
+        pub fn save_shared(&self) -> std::io::Result<()> {
+
+            let mut writer = File::create(FILE_SHARED)?;
+            writer.write_all(&SSS_DATA_VER.to_le_bytes())?;
+
+            if let Some(sh) = self.shared.as_ref() {
+                writer.write_all(&[1_u8])?;
+
+                let m = sh.pub_coeffs.len();
+                writer.write_all(&m.to_le_bytes())?;
+                
+                for pt in sh.pub_coeffs.iter() {
+                    writer.write_all(&pt.compress().to_bytes())?;
+                }
+
+            } else {
+                writer.write_all(&[0_u8])?;
+            }
+
+            Ok(())
+        }
+
+        fn read_u32(reader: &mut dyn Read) -> std::io::Result<u32> {
+            let mut buf = [0u8; 4];
+            reader.read_exact(&mut buf)?;
+            Ok(u32::from_le_bytes(buf))
+        }
+
+        fn read_usize(reader: &mut dyn Read) -> std::io::Result<usize> {
+            let mut buf = [0u8; std::mem::size_of::<usize>()];
+            reader.read_exact(&mut buf)?;
+            Ok(usize::from_le_bytes(buf))
+        }
+
+
+        pub fn load() -> std::io::Result<State> {
+            let mut reader = File::open(FILE_PRIVATE)?;
+
+            let ver = Self::read_u32(&mut reader)?;
+            if SSS_DATA_VER != ver {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "unsupported ver",
+                ));
+            }
+
+            let mut seed = [0_u8; 32];
+            reader.read_exact(&mut seed)?;
+
+            let moniker = {
+                let len = Self::read_usize(&mut reader)?;
+                let mut buf = vec![0u8; len];
+                reader.read_exact(&mut buf)?;
+                String::from_utf8(buf).map_err(|e| Error::new(ErrorKind::InvalidData, e))
+            }?;
+
+            Ok(State {
+                my_seed: seed,
+                my_moniker: moniker,
+                shared: None,
+                my_share: None,
+            })
+        }
+
+
         fn generate_init_key_raw(&self, m: usize, i: usize) -> ed25519_dalek::SecretKey {
             let mut h = sha2::Sha256::new();
             h.update(b"init-key");
@@ -328,7 +630,7 @@ mod sss {
             for i in 0..m {
 
                 let sk = self.generate_init_key_raw(m, i);
-                let pk = ed25519_dalek::PublicKey::from(&sk);
+                let pk = PublicKey::from(&sk);
                 let kp = ed25519_dalek::Keypair {
                     secret: sk,
                     public: pk
@@ -640,7 +942,7 @@ mod sss {
             Some(res)
         }
 
-        pub fn get_new_actor_partial_share(&self, other_moniker: &str, other_pk: &ed25519_dalek::PublicKey, quorum: &HashSet<String>) -> Option<Vec<u8>>
+        pub fn get_new_actor_partial_share(&self, other_moniker: &str, other_pk: &PublicKey, quorum: &HashSet<String>) -> Option<Vec<u8>>
         {
             let plain = match self.get_new_actor_partial_share_plain(other_moniker, quorum) {
                 Some(x) => x,
@@ -659,10 +961,10 @@ mod sss {
             Some(dh_encrypt(self.my_share.as_ref().unwrap(), &pk, plain.as_bytes()))
         }
 
-        pub fn get_new_actor_pk(&self) -> ed25519_dalek::PublicKey {
+        pub fn get_new_actor_pk(&self) -> PublicKey {
             let sh = self.shared.as_ref().unwrap();
             let sk = self.generate_init_key_raw(sh.pub_coeffs.len(), 0);
-            ed25519_dalek::PublicKey::from(&sk)
+            PublicKey::from(&sk)
         }
 
         pub fn import_new_actor_partial_shares(&mut self, encrypted_shares: &HashMap<String, Vec<u8>>) -> Result<(), ()> {
@@ -710,30 +1012,9 @@ mod sss {
         {
             let mut rng = OsRng;
 
-            let mut seed = [0u8;32];
-            OsRng.fill_bytes(&mut seed);
-            let mut alice = State {
-                my_seed: seed,
-                my_moniker: "alice".to_string(),
-                shared: None,
-                my_share: None,
-            };
-
-            OsRng.fill_bytes(&mut seed);
-            let mut bob = State {
-                my_seed: seed,
-                my_moniker: "bob".to_string(),
-                shared: None,
-                my_share: None,
-            };
-
-            OsRng.fill_bytes(&mut seed);
-            let mut charlie = State {
-                my_seed: seed,
-                my_moniker: "charlie".to_string(),
-                shared: None,
-                my_share: None,
-            };
+            let mut alice = State::new("alice".to_string());
+            let mut bob = State::new("bob".to_string());
+            let mut charlie = State::new("charlie".to_string());
 
             let mut all_datas = HashMap::new();
             all_datas.insert(alice.my_moniker.clone(), alice.generate_keys(2));
@@ -752,7 +1033,7 @@ mod sss {
 
             let msg = b"hello, world!";
 
-            let shared_pubkey = ed25519_dalek::PublicKey::from_bytes(&alice.shared.as_ref().unwrap().pub_coeffs[0].compress().to_bytes()).unwrap();
+            let shared_pubkey = PublicKey::from_bytes(&alice.shared.as_ref().unwrap().pub_coeffs[0].compress().to_bytes()).unwrap();
 
             // 1. A+B
             {
@@ -780,19 +1061,14 @@ mod sss {
 
 
                 // verify signature
-                let sig_obj = ed25519::Signature::from_bytes(&sig_bytes).unwrap();
+                let sig_obj = Signature::from_bytes(&sig_bytes).unwrap();
                 println!("A+B verify result: {:?}", shared_pubkey.verify_strict(msg, &sig_obj));
 
             }
 
 
-            OsRng.fill_bytes(&mut seed);
-            let mut david = State {
-                my_seed: seed,
-                my_moniker: "david".to_string(),
-                shared: Some(alice.shared.unwrap()),
-                my_share: None,
-            };
+            let mut david = State::new("david".to_string());
+            david.shared = alice.shared;
             
             // 2. B+C
             {
@@ -820,7 +1096,7 @@ mod sss {
 
 
                 // verify signature
-                let sig_obj = ed25519::Signature::from_bytes(&sig_bytes).unwrap();
+                let sig_obj = Signature::from_bytes(&sig_bytes).unwrap();
                 println!("B+C verify result: {:?}", shared_pubkey.verify_strict(msg, &sig_obj));
 
                 // add David
@@ -939,5 +1215,29 @@ fn main() {
                 String::from_utf8(plaintext).expect("decrypted data is not valid utf8")
             );
         }
+
+        Commands::SssInitialize(args) => {
+
+            let state = sss::State::new(args.moniker);
+            state.save_private().unwrap();
+
+        }
+
+        Commands::SssInitialPubData(args) => {
+
+            let state = sss::State::load().unwrap();
+            let keys = state.generate_keys(args.m);
+
+            let wrapper = sss::InitPubDataWrapper {
+                moniker: &state.my_moniker,
+                data: &keys,
+            };
+
+            let json = serde_json::to_string(&wrapper).unwrap();
+            println!("{json}");
+
+
+        }
+
     }
 }
