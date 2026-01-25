@@ -21,6 +21,7 @@ use clap::{Parser, Subcommand};
 use rand::RngCore;
 use std::convert::TryInto;
 use sha2::Digest;
+use std::collections::HashMap;
 
 #[derive(Parser)]
 #[command(author, version, about)]
@@ -40,6 +41,7 @@ enum Commands {
     SssInitialize(SssInitializeArgs),
     SssInitialPubData(SssInitialPubDataArgs),
     SssInitCommon(SssInitCommonArgs),
+    SssInitMyShare(SssInitMyShareArgs),
 }
 
 #[derive(Parser)]
@@ -95,7 +97,15 @@ struct SssInitialPubDataArgs {
 #[derive(Parser)]
 struct SssInitCommonArgs {
     #[arg(long)]
-    all: String,
+    pub_datas: String,
+}
+
+#[derive(Parser)]
+struct SssInitMyShareArgs {
+    #[arg(long)]
+    pub_datas: String,
+    #[arg(long)]
+    partial_shares: String,
 }
 
 fn generate_sk(seed: &String) -> x25519_dalek::StaticSecret {
@@ -152,7 +162,7 @@ mod sss {
     use rand::rngs::OsRng;
     use rand::RngCore;
     use sha2::Digest;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
 
     use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
     use curve25519_dalek::edwards::EdwardsPoint;
@@ -166,6 +176,7 @@ mod sss {
     use std::convert::TryInto;
     use std::io::{Write, Read};
     use std::fs::File;
+    use HashMap;
 
     use std::io::ErrorKind;
     use std::io::Error;
@@ -174,6 +185,7 @@ mod sss {
 
     use serde::{Deserialize, Serialize};
     use serde::{Deserializer, Serializer};
+    use serde::ser::SerializeMap;
 
     use base64::engine::general_purpose;
     use base64::Engine;
@@ -335,6 +347,42 @@ mod sss {
         }
     }
 
+    fn map_bytes_to_base64<S>(
+        map: &HashMap<String, Vec<u8>>,
+        serializer: S
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut ser_map = serializer.serialize_map(Some(map.len()))?;
+
+        for (k, v) in map {
+            let encoded = general_purpose::STANDARD.encode(v);
+            ser_map.serialize_entry(k, &encoded)?;
+        }
+
+        ser_map.end()
+    }    
+
+
+    pub fn map_bytes_from_base64<'de, D>(
+        deserializer: D,
+    ) -> Result<HashMap<String, Vec<u8>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw: HashMap<String, String> = HashMap::deserialize(deserializer)?;
+        let mut out = HashMap::with_capacity(raw.len());
+        for (k, v_b64) in raw {
+            let bytes = general_purpose::STANDARD
+                .decode(v_b64.as_bytes())
+                .map_err(serde::de::Error::custom)?;
+            out.insert(k, bytes);
+        }
+        Ok(out)
+    }
+
+
 
     fn ed25519_challenge_scalar(r_bytes: &[u8; 32], a_bytes: &[u8; 32], msg: &[u8]) -> Scalar {
         let mut h = sha2::Sha512::new();
@@ -457,8 +505,24 @@ mod sss {
     }
 
     #[derive(Serialize, Deserialize)]
+    pub struct PartialSharesEntry {
+        pub moniker: String,
+
+         #[serde(
+        serialize_with = "map_bytes_to_base64",
+        deserialize_with = "map_bytes_from_base64"
+        )]
+        pub data: HashMap<String, Vec<u8>>,
+    }    
+
+    #[derive(Serialize, Deserialize)]
     pub struct AllInitPubData {
         pub all: Vec<InitPubDataEntry>,
+    }    
+
+    #[derive(Serialize, Deserialize)]
+    pub struct AllPartialShares {
+        pub all: Vec<PartialSharesEntry>,
     }    
 
     impl InitPubData
@@ -571,9 +635,8 @@ mod sss {
             Ok(usize::from_le_bytes(buf))
         }
 
-
-        pub fn load() -> std::io::Result<State> {
-            let mut reader = File::open(FILE_PRIVATE)?;
+        fn load_preffix(path: &str) -> std::io::Result<File> {
+            let mut reader = File::open(path)?;
 
             let ver = Self::read_u32(&mut reader)?;
             if SSS_DATA_VER != ver {
@@ -582,6 +645,13 @@ mod sss {
                     "unsupported ver",
                 ));
             }
+
+            Ok(reader)
+        }
+
+
+        pub fn load_private_only() -> std::io::Result<State> {
+            let mut reader = Self::load_preffix(FILE_PRIVATE)?;
 
             let mut seed = [0_u8; 32];
             reader.read_exact(&mut seed)?;
@@ -601,6 +671,35 @@ mod sss {
             })
         }
 
+        pub fn load_full() -> std::io::Result<State> {
+            let mut me = Self::load_private_only()?;
+
+            let mut reader = Self::load_preffix(FILE_SHARED)?;
+
+            let mut flag = [0_u8];
+            reader.read_exact(&mut flag)?;
+
+            if 1 & flag[0] != 0 {
+                let mut shared = CommonState {
+                    pub_coeffs: Vec::new(),
+                };
+
+                let mut m: usize = Self::read_usize(&mut reader)?;
+                let mut buf = [0_u8; 32];
+
+                for _ in 0..m {
+                    reader.read_exact(&mut buf)?;
+
+                    let pt = curve25519_dalek::edwards::CompressedEdwardsY::from_slice(&buf).decompress().unwrap();
+                    shared.pub_coeffs.push(pt);
+
+                }
+
+                me.shared = Some(shared);
+            }
+
+            Ok(me)
+        }
 
         fn generate_init_key_raw(&self, m: usize, i: usize) -> ed25519_dalek::SecretKey {
             let mut h = sha2::Sha256::new();
@@ -794,7 +893,7 @@ mod sss {
             }
 
             self.my_share = Some(*my_y);
-            println!("{} share: {}", self.my_moniker, hex::encode(self.my_share.unwrap().as_bytes()));
+            //println!("{} share: {}", self.my_moniker, hex::encode(self.my_share.unwrap().as_bytes()));
 
             Ok(())
             
@@ -1252,7 +1351,7 @@ fn main() {
 
         Commands::SssInitialPubData(args) => {
 
-            let state = sss::State::load().unwrap();
+            let state = sss::State::load_private_only().unwrap();
             let keys = state.generate_keys(args.m);
 
             let wrapper = sss::InitPubDataEntry {
@@ -1266,27 +1365,47 @@ fn main() {
 
         Commands::SssInitCommon(args) => {
 
-            let mut state = sss::State::load().unwrap();
-            let mut datas: std::collections::HashMap<String, sss::InitPubData> = std::collections::HashMap::new();
+            let mut state = sss::State::load_private_only().unwrap();
+            let pub_datas: sss::AllInitPubData = serde_json::from_str(&args.pub_datas).unwrap();
 
-            let parsed: sss::AllInitPubData = serde_json::from_str(&args.all).unwrap();
-
-            for entry in parsed.all {
-                println!("moniker = {}", entry.moniker);
+            let mut datas: HashMap<String, sss::InitPubData> = HashMap::new();
+            for entry in pub_datas.all {
                 datas.insert(entry.moniker, entry.data);
             }
 
-            state.init_common(&datas).unwrap();
-
+            let my_res = state.init_common(&datas).unwrap();
             state.save_shared().unwrap();
 
-            // let keys = state.generate_keys(args.m);
+            let my_entry = sss::PartialSharesEntry {
+                moniker: state.my_moniker,
+                data: my_res,                
+            };
 
-            // let json_obj = serde_json::from_str(&args.all_datas).unwrap();
+            let json = serde_json::to_string(&my_entry).unwrap();
+            println!("{json}");
+        }
+
+        Commands::SssInitMyShare(args) => {
+
+            let mut state = sss::State::load_full().unwrap();
+            let pub_datas: sss::AllInitPubData = serde_json::from_str(&args.pub_datas).unwrap();
+            let partial_shares: sss::AllPartialShares = serde_json::from_str(&args.partial_shares).unwrap();
+
+            let mut datas: HashMap<String, sss::InitPubData> = HashMap::new();
+            for entry in pub_datas.all {
+                datas.insert(entry.moniker, entry.data);
+            }
+
+            let mut partial_shares_map: HashMap<String, HashMap<String, Vec<u8>>> = HashMap::new();
+            for entry in partial_shares.all {
+                partial_shares_map.insert(entry.moniker, entry.data);
+            }
+
+            state.import_shares(&datas, &partial_shares_map).unwrap();
+            state.save_private().unwrap();
 
 
-            // let json = serde_json::to_string(&wrapper).unwrap();
-            // println!("{json}");
+            //HashMap<String, HashMap<String, Vec<u8>>>
         }
 
     }
