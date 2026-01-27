@@ -23,7 +23,7 @@ use curve25519_dalek::scalar::Scalar;
 use rand::RngCore;
 use std::convert::TryInto;
 use sha2::Digest;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use anyhow::Context;
 
 
@@ -356,7 +356,50 @@ mod sss {
         Ok(out)
     }
 
+    pub fn map_map_bytes_to_base64<S>(
+        map: &HashMap<String, HashMap<String, Vec<u8>>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        use serde::ser::SerializeMap;
 
+        let mut ser = serializer.serialize_map(Some(map.len()))?;
+        for (outer_k, inner) in map {
+            // reuse the simple helper by first building HashMap<String, String>
+            let inner_b64: HashMap<String, String> = inner
+                .iter()
+                .map(|(k, v)| (k.clone(), general_purpose::STANDARD.encode(v)))
+                .collect();
+
+            ser.serialize_entry(outer_k, &inner_b64)?;
+        }
+        ser.end()
+    }
+
+    pub fn map_map_bytes_from_base64<'de, D>(
+        deserializer: D,
+    ) -> Result<HashMap<String, HashMap<String, Vec<u8>>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw: HashMap<String, HashMap<String, String>> = HashMap::deserialize(deserializer)?;
+        let mut out = HashMap::with_capacity(raw.len());
+
+        for (outer_k, inner_map) in raw {
+            let mut inner_out = HashMap::with_capacity(inner_map.len());
+            for (k, v_b64) in inner_map {
+                let bytes = general_purpose::STANDARD
+                    .decode(v_b64.as_bytes())
+                    .map_err(serde::de::Error::custom)?;
+                inner_out.insert(k, bytes);
+            }
+            out.insert(outer_k, inner_out);
+        }
+
+        Ok(out)
+    }
 
     fn ed25519_challenge_scalar(r_bytes: &[u8; 32], a_bytes: &[u8; 32], msg: &[u8]) -> Scalar {
         let mut h = sha2::Sha512::new();
@@ -477,41 +520,22 @@ mod sss {
     }
 
     #[derive(Serialize, Deserialize)]
-    pub struct InitPubDataEntry {
-        pub moniker: String,
-        #[serde(flatten)]
-        pub data: InitPubData,
-    }
+    pub struct PartialShares (
+         #[serde(
+        serialize_with = "map_map_bytes_to_base64",
+        deserialize_with = "map_map_bytes_from_base64"
+        )]
+        pub HashMap<String, HashMap<String, Vec<u8>>>
+    );    
 
     #[derive(Serialize, Deserialize)]
-    pub struct PartialSharesEntry {
-        pub moniker: String,
-
+    pub struct StrVecMap (
          #[serde(
         serialize_with = "map_bytes_to_base64",
         deserialize_with = "map_bytes_from_base64"
         )]
-        pub data: HashMap<String, Vec<u8>>,
-    }    
-
-    #[derive(Serialize, Deserialize)]
-    pub struct AllInitPubData {
-        pub all: Vec<InitPubDataEntry>,
-    }    
-
-    #[derive(Serialize, Deserialize)]
-    pub struct AllPartialShares {
-        pub all: Vec<PartialSharesEntry>,
-    }    
-
-    #[derive(Serialize, Deserialize)]
-    pub struct PubNonces {
-         #[serde(
-        serialize_with = "map_bytes_to_base64",
-        deserialize_with = "map_bytes_from_base64"
-        )]
-        pub nonces: HashMap<String, Vec<u8>>,
-    }    
+        pub HashMap<String, Vec<u8>>,
+    );    
 
     #[derive(Serialize, Deserialize)]
     pub struct PartialSigs {
@@ -521,12 +545,6 @@ mod sss {
         )]
         pub sigs: HashMap<String, Vec<u8>>,
     }    
-
-    #[derive(Serialize, Deserialize)]
-    pub struct QuorumWrapper {
-        pub quorum: HashSet<String>,
-    }
-
 
     #[derive(Serialize, Deserialize)]
     pub struct PartialSharesForNew {
@@ -1068,7 +1086,7 @@ mod sss {
 
         }
 
-        fn get_ceremony_unique(sh: &CommonState, quorum: &HashSet<String>) -> sha2::Sha256 {
+        fn get_ceremony_unique(sh: &CommonState, quorum_vec: &Vec<&String>) -> sha2::Sha256 {
             let mut h = sha2::Sha256::new();
             let m = sh.pub_coeffs.len();
             h.update(&m.to_le_bytes());
@@ -1077,8 +1095,9 @@ mod sss {
                 h.update(pt.compress().as_bytes());
             }
 
-            for moniker in quorum.iter() {
+            for moniker in quorum_vec {
                 h.update(moniker.as_bytes());
+                h.update(&[0_u8]);
             }
             h
         }
@@ -1089,15 +1108,20 @@ mod sss {
             let my_share = self.get_my_share()?;
             let mut res = self.get_coeff(&Self::get_x_raw(other_moniker), quorum)? * my_share;
 
+            // Note: HashSet iteration is unordered. Moreover, it's randomized artificially!
+            // We can't assume all parties will iterate in the same order (whatever it is). Hence - sort manually
+            let mut quorum_vec: Vec<&String> = quorum.iter().collect();
+            quorum_vec.sort();
+
             let ceremony_unique: [u8;32] = {
 
-                let mut h = Self::get_ceremony_unique(sh, quorum);
+                let mut h = Self::get_ceremony_unique(sh, &quorum_vec);
                 h.update(other_moniker.as_bytes());
                 h.finalize().into()
             };
 
             let mut found_self = false;
-            for moniker in quorum.iter() {
+            for moniker in quorum_vec {
                 if *moniker == self.my_moniker {
                     found_self = true;
                 } else {
@@ -1126,7 +1150,6 @@ mod sss {
         pub fn get_new_actor_partial_share(&self, other_moniker: &str, other_pk: &[u8], quorum: &HashSet<String>) -> anyhow::Result<Vec<u8>>
         {
             let plain = self.get_new_actor_partial_share_plain(other_moniker, quorum)?;
-
             let pk = Self::decode_point(other_pk).context("other actor key")?;
 
             dh_encrypt(self.get_my_share()?, &pk, plain.as_bytes())
@@ -1432,54 +1455,35 @@ fn main() -> anyhow::Result<()> {
             let state = sss::State::load_private_only()?;
             let keys = state.generate_keys(args.m);
 
-            let wrapper = sss::InitPubDataEntry {
-                moniker: state.my_moniker,
-                data: keys,
-            };
+            let mut map = HashMap::<String, sss::InitPubData>::new();
+            map.insert(state.my_moniker.clone(), keys);
 
-            let json = serde_json::to_string(&wrapper)?;
+            let json = serde_json::to_string(&map)?;
             println!("{json}");
         }
 
         Commands::SssInitCommon(args) => {
 
             let mut state = sss::State::load_private_only()?;
-            let pub_datas: sss::AllInitPubData = serde_json::from_str(&args.pub_datas).context("pub_data")?;
-
-            let mut datas: HashMap<String, sss::InitPubData> = HashMap::new();
-            for entry in pub_datas.all {
-                datas.insert(entry.moniker, entry.data);
-            }
+            let datas: HashMap<String, sss::InitPubData> = serde_json::from_str(&args.pub_datas).context("pub_data")?;
 
             let my_res = state.init_common(&datas)?;
             state.save_shared()?;
 
-            let my_entry = sss::PartialSharesEntry {
-                moniker: state.my_moniker,
-                data: my_res,                
-            };
+            let mut map = HashMap::new();
+            map.insert(state.my_moniker, my_res);
 
-            let json = serde_json::to_string(&my_entry)?;
+            let json = serde_json::to_string(&sss::PartialShares(map))?;
             println!("{json}");
         }
 
         Commands::SssInitMyShare(args) => {
 
             let mut state = sss::State::load_full()?;
-            let pub_datas: sss::AllInitPubData = serde_json::from_str(&args.pub_datas).context("pub_data")?;
-            let partial_shares: sss::AllPartialShares = serde_json::from_str(&args.partial_shares).context("partial_shares")?;
+            let datas: HashMap<String, sss::InitPubData> = serde_json::from_str(&args.pub_datas).context("pub_data")?;
+            let partial_shares: sss::PartialShares = serde_json::from_str(&args.partial_shares).context("partial_shares")?;
 
-            let mut datas: HashMap<String, sss::InitPubData> = HashMap::new();
-            for entry in pub_datas.all {
-                datas.insert(entry.moniker, entry.data);
-            }
-
-            let mut partial_shares_map: HashMap<String, HashMap<String, Vec<u8>>> = HashMap::new();
-            for entry in partial_shares.all {
-                partial_shares_map.insert(entry.moniker, entry.data);
-            }
-
-            state.import_shares(&datas, &partial_shares_map)?;
+            state.import_shares(&datas, &partial_shares.0)?;
             state.save_private()?;
         }
 
@@ -1496,11 +1500,12 @@ fn main() -> anyhow::Result<()> {
         Commands::SssSign(args) => {
             let state = sss::State::load_full()?;
 
-            let msg = hex::decode(args.message) ?;
-            let pub_nonces: sss::PubNonces = serde_json::from_str(&args.pub_nonces).context("pub_nonces")?;
+            let msg = hex::decode(args.message)?;
+            let pub_nonces_obj: sss::StrVecMap = serde_json::from_str(&args.pub_nonces).context("pub_nonces")?;
+            let pub_nonces = pub_nonces_obj.0;
             let mut partial_sigs: sss::PartialSigs = serde_json::from_str(&args.partial_sigs).context("partial_sigs")?;
 
-            let (total_nonce_bytes, quorum) = sss::State::get_total_nonce_and_quorum(&pub_nonces.nonces)?;
+            let (total_nonce_bytes, quorum) = sss::State::get_total_nonce_and_quorum(&pub_nonces)?;
 
 
             if partial_sigs.sigs.contains_key(&state.my_moniker) {
@@ -1522,7 +1527,7 @@ fn main() -> anyhow::Result<()> {
                 println!("sigs = {}", json);
             }
 
-            if partial_sigs.sigs.len() == pub_nonces.nonces.len() {
+            if partial_sigs.sigs.len() == pub_nonces.len() {
 
                 // assemble and check the signature
                 let mut sig_k = Scalar::zero();
@@ -1559,10 +1564,15 @@ fn main() -> anyhow::Result<()> {
                 .map_err(|_| anyhow::anyhow!("BASE64 decode failed"))
                 .context("pubkey")?;
 
-            let quorum: sss::QuorumWrapper = serde_json::from_str(&args.quorum).context("quorum")?;
+            let quorum: HashSet<String> = serde_json::from_str(&args.quorum).context("quorum")?;
 
-            let encrypted_share = state.get_new_actor_partial_share(&args.moniker, &other_pk, &quorum.quorum)?;
-            println!("{}", BASE64.encode(encrypted_share));
+            let encrypted_share = state.get_new_actor_partial_share(&args.moniker, &other_pk, &quorum)?;
+
+            let mut map = HashMap::new();
+            map.insert(state.my_moniker, BASE64.encode(encrypted_share));
+
+            let json = serde_json::to_string(&map)?;
+            println!("{json}");
         }
 
         Commands::SssInitNew(args) => {
@@ -1570,9 +1580,9 @@ fn main() -> anyhow::Result<()> {
             if state.have_my_share() {
                 anyhow::bail!("Already have my share");
             }
-            let partial_shares: sss::PartialSharesForNew = serde_json::from_str(&args.partial_shares).context("partial_shares")?;
 
-            state.import_new_actor_partial_shares(&partial_shares.shares)?;
+            let partial_shares: sss::StrVecMap = serde_json::from_str(&args.partial_shares).context("partial_shares")?;
+            state.import_new_actor_partial_shares(&partial_shares.0)?;
 
             state.save_private()?;
 
