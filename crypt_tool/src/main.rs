@@ -537,24 +537,6 @@ mod sss {
         pub HashMap<String, Vec<u8>>,
     );    
 
-    #[derive(Serialize, Deserialize)]
-    pub struct PartialSigs {
-         #[serde(
-        serialize_with = "map_bytes_to_base64",
-        deserialize_with = "map_bytes_from_base64"
-        )]
-        pub sigs: HashMap<String, Vec<u8>>,
-    }    
-
-    #[derive(Serialize, Deserialize)]
-    pub struct PartialSharesForNew {
-         #[serde(
-        serialize_with = "map_bytes_to_base64",
-        deserialize_with = "map_bytes_from_base64"
-        )]
-        pub shares: HashMap<String, Vec<u8>>,
-    }    
-
     impl InitPubData
     {
         pub fn test(&self) -> anyhow::Result<()> {
@@ -1503,12 +1485,12 @@ fn main() -> anyhow::Result<()> {
             let msg = hex::decode(args.message)?;
             let pub_nonces_obj: sss::StrVecMap = serde_json::from_str(&args.pub_nonces).context("pub_nonces")?;
             let pub_nonces = pub_nonces_obj.0;
-            let mut partial_sigs: sss::PartialSigs = serde_json::from_str(&args.partial_sigs).context("partial_sigs")?;
+            let mut partial_sigs: sss::StrVecMap = serde_json::from_str(&args.partial_sigs).context("partial_sigs")?;
 
             let (total_nonce_bytes, quorum) = sss::State::get_total_nonce_and_quorum(&pub_nonces)?;
 
 
-            if partial_sigs.sigs.contains_key(&state.my_moniker) {
+            if partial_sigs.0.contains_key(&state.my_moniker) {
                 println!("already included");
             } else
             {
@@ -1520,19 +1502,19 @@ fn main() -> anyhow::Result<()> {
 
                 res += Scalar::from_bytes_mod_order(my_nonce);
 
-                partial_sigs.sigs.insert(state.my_moniker.clone(), res.as_bytes().to_vec());
+                partial_sigs.0.insert(state.my_moniker.clone(), res.as_bytes().to_vec());
 
 
                 let json = serde_json::to_string(&partial_sigs)?;
                 println!("sigs = {}", json);
             }
 
-            if partial_sigs.sigs.len() == pub_nonces.len() {
+            if partial_sigs.0.len() == pub_nonces.len() {
 
                 // assemble and check the signature
                 let mut sig_k = Scalar::zero();
 
-                for (_, sk_vec) in partial_sigs.sigs.iter() {
+                for (_, sk_vec) in partial_sigs.0.iter() {
                     let sk_bytes: [u8; 32] = sk_vec.as_slice().try_into()?;
                     sig_k += Scalar::from_bytes_mod_order(sk_bytes);
                 }
