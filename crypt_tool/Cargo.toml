@@ -19,3 +19,4 @@ ed25519 = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1"
+sodiumoxide = "0.2.7"

@@ -11,6 +11,10 @@ extern crate curve25519_dalek;
 extern crate ed25519_dalek;
 extern crate serde;
 extern crate anyhow;
+extern crate sodiumoxide;
+
+use sodiumoxide::crypto::sealedbox;
+use sodiumoxide::crypto::box_::SecretKey as SodiumSecretKey;
 
 use aes_gcm::{
     aead::{Aead, KeyInit},
@@ -42,6 +46,8 @@ enum Commands {
     Decrypt(EncryptArgs),
     EncryptDstackEnv(EncryptDstackEnvArgs),
     DecryptDstackEnv(DecryptDstackEnvArgs),
+    DecryptGramineKey(DecryptGramineKeyArgs),
+    GenerateGramineKey,
     SssInfo,
     SssInitialize(SssInitializeArgs),
     SssInitialPubData(SssInitialPubDataArgs),
@@ -143,6 +149,14 @@ struct SssAddNewArgs {
 struct SssInitNewArgs {
     #[arg(long)]
     partial_shares: String,
+}
+
+#[derive(Parser)]
+struct DecryptGramineKeyArgs {
+    #[arg(short = 'k', long)]
+    privkey: String,
+    #[arg(short = 'd', long)]
+    data: String,
 }
 
 fn generate_sk(seed: &String) -> x25519_dalek::StaticSecret {
@@ -1288,6 +1302,7 @@ mod sss {
 
 
 fn main() -> anyhow::Result<()> {
+    sodiumoxide::init().map_err(|_| anyhow::anyhow!("Failed to initialize sodiumoxide"))?;
 
     //sss::test();
     
@@ -1388,6 +1403,27 @@ fn main() -> anyhow::Result<()> {
                 "{}",
                 String::from_utf8(plaintext).expect("decrypted data is not valid utf8")
             );
+        }
+
+        Commands::DecryptGramineKey(args) => {
+            let sk_bytes = hex::decode(&args.privkey).context("Invalid hex for private key")?;
+            let sk_arr: [u8; 32] = sk_bytes.try_into().map_err(|_| anyhow::anyhow!("Private key must be 32 bytes"))?;
+            
+            let encrypted_data = hex::decode(&args.data).context("Invalid hex for encrypted data")?;
+
+            let sk = SodiumSecretKey(sk_arr);
+            let pk = sk.public_key();
+
+            let decrypted = sealedbox::open(&encrypted_data, &pk, &sk)
+                .map_err(|_| anyhow::anyhow!("Decryption failed - Check if the private key matches the quote origin"))?;
+
+            println!("{}", hex::encode(decrypted));
+        }
+
+        Commands::GenerateGramineKey => {
+            let (pk, sk) = sodiumoxide::crypto::box_::gen_keypair();
+            println!("Public Key: {}", hex::encode(pk));
+            println!("Private Key: {}", hex::encode(sk));
         }
 
         Commands::SssInfo => {
