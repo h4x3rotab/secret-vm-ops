@@ -45,10 +45,16 @@ setup_env() {
     # get attestation with this pubkey as report data
     echo "Getting initial attestation..."
 
-    # Derive the initial public key from the seed
-    local pubkey=$(crypt-tool generate-key -s $SEED)
-    if ! test_valid_hex_data "pubkey"; then
-        return 1
+    if [ "$KMS" = "gramine" ]; then
+        local output=$(crypt-tool generate-gramine-key)
+        local pubkey=$(echo "$output" | grep "Public Key:" | awk '{print $3}')
+        TEMP_PRIVATE_KEY=$(echo "$output" | grep "Private Key:" | awk '{print $3}')
+    else 
+        # Derive the initial public key from the seed
+        local pubkey=$(crypt-tool generate-key -s $SEED)
+        if ! test_valid_hex_data "pubkey"; then
+            return 1
+        fi
     fi
 
     # Combine pubkey and VM_UID into report data
@@ -384,6 +390,113 @@ get_master_secret() {
             echo "Dstack KMS error: $response"
             return 1
         fi
+        echo "Getting master key: Done."
+        return 0
+    elif [ "$KMS" = "gramine" ]; then
+        echo "Using Gramine KMS to fetch master secret..."
+        if [ -z "$GRAMINE_KMS_URL" ]; then
+             G_ERROR="GRAMINE_KMS_URL is not set"
+             return 1
+        fi
+        
+        # Parse URL to get host and port
+        local url="${GRAMINE_KMS_URL#*://}"
+        local host="${url%%:*}"
+        local port="${url#*:}"
+        if [ "$host" = "$port" ]; then
+            port=80
+        else
+            port="${port%%/*}"
+        fi
+
+        # Prepare JSON Request
+        # Convert hex QUOTE string to a JSON array of integers: [1, 2, ...]
+        local quote_json_array=""
+        if command -v hexdump >/dev/null; then
+             # printf escapes hex sequence, hexdump outputs decimals
+             quote_json_array=$(printf "$(echo "$QUOTE" | sed 's/../\\x&/g')" | hexdump -v -e '/1 "%u,"' | sed 's/,$//')
+        else
+             G_ERROR="Missing hexdump for data conversion"
+             return 1
+        fi
+        
+        local json_payload="{\"quote\":[$quote_json_array]}"
+        local len=${#json_payload}
+
+        # Connect to KMS
+        # Open TCP connection on file descriptor 3
+        if ! exec 3<> /dev/tcp/"$host"/"$port"; then
+            G_ERROR="Failed to connect to $host:$port"
+            return 1
+        fi
+
+        # Send Request
+        # Send 4-byte big-endian length of the JSON payload
+        local b1=$(( (len >> 24) & 0xFF ))
+        local b2=$(( (len >> 16) & 0xFF ))
+        local b3=$(( (len >> 8) & 0xFF ))
+        local b4=$(( len & 0xFF ))
+        printf "\\x$(printf %02x $b1)\\x$(printf %02x $b2)\\x$(printf %02x $b3)\\x$(printf %02x $b4)" >&3
+        
+        # Send JSON payload
+        echo -n "$json_payload" >&3
+
+        # Receive Response
+        # Read 4-byte big-endian length
+        local len_hex=$(dd bs=4 count=1 <&3 2>/dev/null | od -An -v -t x1 | tr -d ' \n')
+        if [ -z "$len_hex" ]; then
+             G_ERROR="Empty response from KMS"
+             exec 3<&-
+             return 1
+        fi
+        local resp_len=$(( 0x$len_hex ))
+        
+        # Read Response Body
+        local resp_body=$(dd bs=1 count=$resp_len <&3 2>/dev/null)
+        exec 3<&- # Close connection
+
+        # Parse and Verify
+        local enc_key_json=$(echo "$resp_body" | jq -r '.encrypted_key[]')
+        local prov_quote_json=$(echo "$resp_body" | jq -r '.provider_quote[]')
+
+        local temp_key_bin="/tmp/enc_key_$$.bin"
+        local temp_quote_bin="/tmp/prov_quote_$$.bin"
+
+        # Use LC_ALL=C to prevent awk from interpreting input as special locale chars
+        local hex_key=$(echo "$enc_key_json" | LC_ALL=C awk '{printf "%02x", $1}')
+        local hex_quote=$(echo "$prov_quote_json" | LC_ALL=C awk '{printf "%02x", $1}')
+        
+        local escaped_key=$(echo "$hex_key" | sed 's/../\\x&/g')
+        local escaped_quote=$(echo "$hex_quote" | sed 's/../\\x&/g')
+        printf "$escaped_key" > "$temp_key_bin"
+        printf "$escaped_quote" > "$temp_quote_bin"
+
+        # Calculate SHA256 of encrypted key
+        local calc_hash=$(sha256sum "$temp_key_bin" | awk '{print $1}')
+        
+        # Extract report data from provider quote
+        # Report data is 64 bytes at offset 368 (Header 48 + Body offset 320)
+        # We verify against the first 32 bytes
+        local stored_hash=$(dd if="$temp_quote_bin" bs=1 skip=368 count=32 2>/dev/null | od -An -v -t x1 | tr -d ' \n')
+        
+        rm -f "$temp_key_bin" "$temp_quote_bin"
+        
+        if [ "$calc_hash" != "$stored_hash" ]; then
+             G_ERROR="Hash verification failed. Calc: $calc_hash, Stored: $stored_hash"
+             return 1
+        fi
+
+        # Decrypt
+        # Extract encryption_pubkey from QUOTE (first 32 bytes of report data)
+        local encryption_pubkey=${QUOTE:1136:64}
+        
+        MASTER_SECRET=$(crypt-tool decrypt-gramine-key -k "$TEMP_PRIVATE_KEY" -d "$hex_key")
+            
+        if [ $? -ne 0 ] || ! test_valid_hex_data "MASTER_SECRET"; then
+             G_ERROR="Decryption of master secret failed"
+             return 1
+        fi
+        
         echo "Getting master key: Done."
         return 0
     fi

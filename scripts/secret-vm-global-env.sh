@@ -42,6 +42,7 @@ VM_UID=$(jq -r '.vm_uid' $CONFIG_FILE)
 KMS=$(jq -r '.KMS // "contract"' $CONFIG_FILE) # Default to 'contract'
 GKMS_KEY=$(jq -r '.gkms_key // empty' $CONFIG_FILE)
 GKMS_KEY_FILE=/tmp/gkms_key.json
+GRAMINE_KMS_URL=$(jq -r '.gramine_kms_url // empty' $CONFIG_FILE)
 DSTACK_KMS_URL=$(jq -r '.dstack_kms_url // empty' $CONFIG_FILE)
 DSTACK_ENV=$(jq -r '.dstack_env // empty' $CONFIG_FILE)
 
@@ -62,3 +63,4 @@ QUOTE=""
 COLLATERAL=""
 ASK_B64=""
 VCEK_B64=""
+TEMP_PRIVATE_KEY=""
