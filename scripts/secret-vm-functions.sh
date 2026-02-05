@@ -32,6 +32,10 @@ setup_gkms_keyfile() {
 setup_env() {
     echo "Setting up env..."
 
+    if [ "$KMS" = "gramine" ]; then
+        dstack-util show
+    fi
+
     # print SecretVM version from /etc/os-release
     local vm_version=$(grep '^VERSION=' /etc/os-release | cut -d= -f2 | tr -d '"')
     echo "SecretVM version: $vm_version"
