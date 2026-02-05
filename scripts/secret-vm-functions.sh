@@ -46,6 +46,8 @@ setup_env() {
     echo "Getting initial attestation..."
 
     if [ "$KMS" = "gramine" ]; then
+        echo "ERROR: Gramine KMS is not supported for AMD"
+        exit 1
         local output=$(crypt-tool generate-gramine-key)
         local pubkey=$(echo "$output" | grep "Public Key:" | awk '{print $3}')
         TEMP_PRIVATE_KEY=$(echo "$output" | grep "Private Key:" | awk '{print $3}')
