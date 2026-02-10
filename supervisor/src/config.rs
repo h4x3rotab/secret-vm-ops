@@ -5,18 +5,18 @@ use svm_common::{SvmError, SvmResult};
 
 #[derive(Serialize, Deserialize)]
 pub struct SvmConfig {
-    // pub domain_name: String,
+    pub domain_name: String,
     pub ip_addr: String,
     pub gateway: String,
     pub kms_provider: String,
     pub fs_device_path: String,
     // pub vm_uid: String,
-    // pub zerossl_api_key: String,
+    pub zerossl_api_key: String,
     // pub automata_api_key: String,
     // pub automata_endpoint: String,
     // pub zkverify_endpoint: String,
-    // pub powerdns_api_key: String,
-    // pub powerdns_credentials: String,
+    pub powerdns_api_key: String,
+    pub powerdns_credentials: String,
     // pub service_id: String,
     // pub vm_password: String,
 }

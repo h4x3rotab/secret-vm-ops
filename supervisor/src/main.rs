@@ -4,7 +4,12 @@ use std::path::Path;
 use svm_common::{Platform, constants};
 use svm_kms::{KmsProvider, create_kms_client};
 use svm_setup::{
-    SetupRunner, docker::DockerSetup, fs::FsSetup, gpu::GpuSetup, network::NetworkSetup,
+    SetupRunner,
+    cert::{CertSetup, ChallengeType},
+    docker::DockerSetup,
+    fs::FsSetup,
+    gpu::GpuSetup,
+    network::NetworkSetup,
     tdx::IntelTdxSetup,
 };
 use tokio::signal;
@@ -112,6 +117,17 @@ async fn main() -> anyhow::Result<()> {
         docker_compose_path,
     }));
 
+    // --- Certificate ---
+    setup_runner.add_task(Box::new(CertSetup {
+        domain: svm_config.domain_name,
+        dest_dir: Path::new(constants::CERT_DIR).to_path_buf(),
+        zerossl_api_key: svm_config.zerossl_api_key,
+        powerdns_api_key: svm_config.powerdns_api_key,
+        powerdns_credentials: svm_config.powerdns_credentials,
+        prefix: "secret_vm".to_string(),
+        challenge_type: ChallengeType::Http,
+    }));
+
     // --- Setup Execution ---
     if let Err(e) = setup_runner.run_all() {
         error!("System setup failed: {}", e);
@@ -123,7 +139,7 @@ async fn main() -> anyhow::Result<()> {
 
     let programs = vec![ProgramConfig {
         name: "Docker Compose".to_string(),
-        command: "/usr/bin/docker".to_string(),
+        command: constants::DOCKER_CMD.to_string(),
         args: vec!["compose".to_string(), "up".to_string()],
         env: HashMap::new(),
         restart: RestartPolicy::Never,

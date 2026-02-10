@@ -1,11 +1,12 @@
 use svm_common::SvmResult;
 use tracing::info;
 
+pub mod cert;
+pub mod docker;
 pub mod fs;
 pub mod gpu;
 pub mod network;
 pub mod tdx;
-pub mod docker;
 
 pub trait SetupTask {
     fn run(&self) -> SvmResult<()>;
