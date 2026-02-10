@@ -233,6 +233,29 @@ setup_docker() {
                 echo "Failed to parse docker credentials from GKMS (expected JSON)"
             fi
         fi
+    elif [ "$KMS" = "dstack" ]; then
+        echo "Using DStack to fetch docker credentials from environment..."
+        # If .env was created above (usr/.env), load it into environment
+        if [ -f .env ]; then
+            set -a
+            source .env
+            set +a
+        fi
+
+        local docker_username="${SECRET_VM_DOCKER_USERNAME:-}"
+        local docker_password="${SECRET_VM_DOCKER_PASSWORD:-}"
+
+        if [ -n "$docker_username" ] && [ -n "$docker_password" ] && [ "$docker_username" != "null" ] && [ "$docker_password" != "null" ]; then
+            echo "Trying to log in to docker registry $DOCKER_REGISTRY..."
+            if ! (echo "$docker_password" | docker login --username "$docker_username" --password-stdin $DOCKER_REGISTRY); then
+                echo "Trying to log in to docker registry $DOCKER_REGISTRY: Failed"
+            else
+                echo "Trying to log in to docker registry $DOCKER_REGISTRY: Done"
+            fi
+        else
+            echo "No docker credentials provided in environment variables"
+        fi
+
     else
         echo "Using contract-based KMS to fetch docker credentials..."
         local kms_docker_credentials_json=$(kms-query "${KMS_FLAGS[@]}" get_docker_credentials_by_image "$QUOTE" "$COLLATERAL")
