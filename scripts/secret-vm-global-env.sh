@@ -7,8 +7,11 @@ fi
 CONFIG_DIR=/mnt/config
 CONFIG_FILE=$CONFIG_DIR/secret-vm.json
 
+IP_ADDR=$(jq -r '.ip_addr' $CONFIG_FILE)
+
 ZEROSSL_API_KEY=$(jq -r '.zerossl_api_key' $CONFIG_FILE)
 
+CLOUDFLARE_API_KEY=$(jq -r '.cloudflare_api_key // empty' $CONFIG_FILE)
 POWERDNS_API_KEY=$(jq -r '.powerdns_api_key' $CONFIG_FILE)
 POWERDNS_CREDENTIALS=$(jq -r '.powerdns_credentials' $CONFIG_FILE)
 
