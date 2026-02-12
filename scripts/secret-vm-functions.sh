@@ -74,6 +74,7 @@ setup_env() {
     if ! test_valid_hex_data "COLLATERAL"; then
         return 1
     fi
+
     echo "Setting up env: Done."
 }
 
@@ -882,6 +883,14 @@ EOF
         if [ ! -e $APP_CERT_PATH ]; then
             generate_cert $APP_CERT_NAME "http" $APP_CERT_DIR $DOMAIN_NAME
         fi
+    fi
+
+    if [ "${DEBUG,,}" = "true" ]; then
+        echo "Setting up ssh public key"
+        if [ ! -e "$SSH_PUBLIC_KEY" ]; then
+            echo $SSH_PUBLIC_KEY >> /home/root/.ssh/authorized_keys
+        fi
+        echo "Setting up ssh public key: Done"
     fi
 
     umount $CONFIG_DIR

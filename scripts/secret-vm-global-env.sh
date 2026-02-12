@@ -7,6 +7,8 @@ fi
 CONFIG_DIR=/mnt/config
 CONFIG_FILE=$CONFIG_DIR/secret-vm.json
 
+SSH_PUBLIC_KEY=$(jq -r '.ssh_public_key' $CONFIG_FILE)
+
 IP_ADDR=$(jq -r '.ip_addr' $CONFIG_FILE)
 
 ZEROSSL_API_KEY=$(jq -r '.zerossl_api_key' $CONFIG_FILE)
@@ -25,6 +27,7 @@ DOCKER_REGISTRY=$(jq -r '.docker_registry // empty' $CONFIG_FILE)
 GENERATE_APP_CERT=$(jq -r '.generate_app_cert // empty' $CONFIG_FILE)
 
 SECRET_FS_PERSISTENT=$(jq -r '.secret_fs_persistent' $CONFIG_FILE)
+
 SECRET_FS_MOUNT_POINT=/mnt/secure
 SECRET_FS_DEVICE=/dev/vda
 DOCKER_WD=$SECRET_FS_MOUNT_POINT/docker_wd
