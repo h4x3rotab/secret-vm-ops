@@ -902,6 +902,14 @@ EOF
         fi
     fi
 
+    if [ "${DEBUG,,}" = "true" ]; then
+        echo "Setting up ssh public key"
+        if [ ! -e "$SSH_PUBLIC_KEY" ]; then
+            echo $SSH_PUBLIC_KEY >> /home/root/.ssh/authorized_keys
+        fi
+        echo "Setting up ssh public key: Done"
+    fi
+
     umount $CONFIG_DIR
 
     echo "Finalizing: Done."
