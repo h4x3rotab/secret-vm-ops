@@ -1,7 +1,5 @@
 #!/bin/bash
 
-source utils.sh
-
 SUPPORTED_ALGORITHMS=("ed25519" "secp256k1")
 
 generate_keypairs() {
@@ -42,7 +40,7 @@ generate_keypairs() {
             fi
             return 1
         fi
-        local quote=$(generate_quote $docker_public_key_hex)
+        local quote=$(attest-tool attest $docker_public_key_hex)
         if ! test_valid_hex_data "quote"; then
             return 1
         fi
