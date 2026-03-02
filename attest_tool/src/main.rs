@@ -3,12 +3,21 @@ use std::fs;
 use std::path::Path;
 
 fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
-    if s.len().is_multiple_of(2) {
-        return Err("Hex string must have an even length".to_string());
+    let mut clean_s = s.trim().to_string();
+
+    if clean_s.starts_with("0x") || clean_s.starts_with("0X") {
+        clean_s = clean_s[2..].to_string();
     }
-    (0..s.len())
+
+    clean_s.retain(|c| c.is_ascii_hexdigit());
+
+    if !clean_s.len().is_multiple_of(2) {
+        clean_s.insert(0, '0');
+    }
+
+    (0..clean_s.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| e.to_string()))
+        .map(|i| u8::from_str_radix(&clean_s[i..i + 2], 16).map_err(|e| e.to_string()))
         .collect()
 }
 
@@ -74,13 +83,13 @@ fn main() {
                 return;
             }
 
-            print_hex("TCB_SVN", &quote[312..328]);
-            print_hex("MRSEAM", &quote[328..376]);
-            print_hex("MRTD", &quote[576..624]);
-            print_hex("RTMR0", &quote[768..816]);
-            print_hex("RTMR1", &quote[816..864]);
-            print_hex("RTMR2", &quote[864..912]);
-            print_hex("RTMR3", &quote[912..960]);
+            print_hex("TCB_SVN", &quote[48..64]);
+            print_hex("MRSEAM", &quote[64..112]);
+            print_hex("MRTD", &quote[184..232]);
+            print_hex("RTMR0", &quote[376..424]);
+            print_hex("RTMR1", &quote[424..472]);
+            print_hex("RTMR2", &quote[472..520]);
+            print_hex("RTMR3", &quote[520..568]);
         }
 
         "extendrt" => {
@@ -89,12 +98,15 @@ fn main() {
                 return;
             }
             let rtmr_idx = &args[2];
-            let hex_data = &args[3];
+            let hex_data = args[3].trim();
 
             let raw_bytes = decode_hex(hex_data).expect("Invalid hex string");
             let padded_data = pad_right(raw_bytes, 48);
 
-            let rtmr_path = format!("/sys/kernel/security/tsm/rtmr{}", rtmr_idx);
+            let rtmr_path = format!(
+                "/sys/class/misc/tdx_guest/measurements/rtmr{}:sha384",
+                rtmr_idx
+            );
 
             match fs::write(&rtmr_path, &padded_data) {
                 Ok(_) => println!("Successfully extended RTMR{} with 48 bytes.", rtmr_idx),
@@ -107,7 +119,7 @@ fn main() {
                 println!("Usage: {} attest <report_data_hex>", args[0]);
                 return;
             }
-            let hex_data = &args[2];
+            let hex_data = args[2].trim();
 
             let raw_bytes = decode_hex(hex_data).expect("Invalid hex string");
             let padded_data = pad_right(raw_bytes, 64);
