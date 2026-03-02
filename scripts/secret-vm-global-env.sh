@@ -29,7 +29,7 @@ GENERATE_APP_CERT=$(jq -r '.generate_app_cert // empty' $CONFIG_FILE)
 SECRET_FS_PERSISTENT=$(jq -r '.secret_fs_persistent' $CONFIG_FILE)
 
 SECRET_FS_MOUNT_POINT=/mnt/secure
-SECRET_FS_DEVICE=/dev/vda
+SECRET_FS_DEVICE=$(jq -r '.fs_device' $CONFIG_FILE)
 DOCKER_WD=$SECRET_FS_MOUNT_POINT/docker_wd
 
 APP_CERT_DIR=$SECRET_FS_MOUNT_POINT/app_cert
