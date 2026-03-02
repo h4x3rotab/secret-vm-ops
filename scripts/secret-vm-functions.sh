@@ -65,7 +65,7 @@ setup_env() {
     local report_data="${pubkey}${VM_UID}"
 
     # Obtain TDX attestation using the combined report_data
-    QUOTE=$(attest-tool attest "$report_data")
+    QUOTE=$(generate_quote "$report_data")
     if ! test_valid_hex_data "QUOTE"; then
         return 1
     fi
@@ -709,7 +709,7 @@ generate_attestation() {
         return 1
     fi
 
-    local quote=$(attest-tool attest $report_data)
+    local quote=$(generate_quote $report_data)
     if ! test_valid_hex_data "quote"; then
         return 1
     fi
