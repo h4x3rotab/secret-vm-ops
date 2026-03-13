@@ -108,9 +108,8 @@ fn main() {
                 rtmr_idx
             );
 
-            match fs::write(&rtmr_path, &padded_data) {
-                Ok(_) => println!("Successfully extended RTMR{} with 48 bytes.", rtmr_idx),
-                Err(e) => eprintln!("Failed to extend {}: {}", rtmr_path, e),
+            if let Err(e) = fs::write(&rtmr_path, &padded_data) {
+                eprintln!("Failed to extend {}: {}", rtmr_path, e);
             }
         }
 
