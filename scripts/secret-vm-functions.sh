@@ -805,8 +805,16 @@ dstack_kms_get_appkey() {
     fi
 
     # Base64-encode the raw SNP report for transport.
+    if [ ! -f report.bin ]; then
+        echo "Error: report.bin not found. Run from a writable directory or ensure setup_env completed successfully."
+        return 1
+    fi
     local report_b64
-    report_b64=$(base64 -w0 report.bin)
+    report_b64=$(bin_file_to_b64_string report.bin)
+
+    # Normalize app_id: allow operators to put 0x-prefixed values in config.
+    local app_id_normalized="${DSTACK_APP_ID#0x}"
+    app_id_normalized="${app_id_normalized#0X}"
 
     # Build the JSON payload for /prpc/GetAppKeyAmd.
     local payload
@@ -814,7 +822,7 @@ dstack_kms_get_appkey() {
         --arg snp_report "$report_b64" \
         --arg ask_pem "$ASK_B64" \
         --arg vcek_pem "$VCEK_B64" \
-        --arg app_id "$DSTACK_APP_ID" \
+        --arg app_id "$app_id_normalized" \
         --arg compose_hash "$compose_hash" \
         --arg rootfs_hash "$rootfs_hash" \
         --arg kernel_hash "$kernel_hash" \
@@ -843,6 +851,23 @@ dstack_kms_get_appkey() {
             sev_es_reset_eip: $sev_es_reset_eip,
             ovmf_sections: $ovmf_sections
         }')
+
+    if [ "${DSTACK_KMS_DEBUG:-}" = "1" ] || [ "${DSTACK_KMS_DEBUG:-}" = "true" ]; then
+        mkdir -p /tmp/dstack-kms-debug
+        echo "$payload" > /tmp/dstack-kms-debug/get_app_key_amd_payload.json
+        echo "Saved request payload to /tmp/dstack-kms-debug/get_app_key_amd_payload.json"
+        echo "Payload JSON validation:"
+        jq . /tmp/dstack-kms-debug/get_app_key_amd_payload.json >/dev/null && echo "OK" || echo "FAILED"
+        echo "Field lengths:"
+        echo "  snp_report: ${#report_b64}"
+        echo "  ask_pem: ${#ASK_B64}"
+        echo "  vcek_pem: ${#VCEK_B64}"
+        echo "  app_id: ${#app_id_normalized}"
+        curl -sS -v -k -X POST "$DSTACK_KMS_URL/prpc/GetAppKeyAmd" \
+            -H "Content-Type: application/json" \
+            -d "$payload" 2> /tmp/dstack-kms-debug/get_app_key_amd_curl.stderr | tee /tmp/dstack-kms-debug/get_app_key_amd_response.json
+        return 0
+    fi
 
     curl -s -k -X POST "$DSTACK_KMS_URL/prpc/GetAppKeyAmd" \
         -H "Content-Type: application/json" \
