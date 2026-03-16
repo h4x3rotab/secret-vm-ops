@@ -760,37 +760,93 @@ setup_crond() {
 }
 
 dstack_kms_get_appkey() {
-    if [ "$DSTACK_KMS_URL" = "" ]; then
-        echo "Error: dstack_kms_url is empty"
+    if [ -z "$DSTACK_KMS_URL" ]; then
+        echo "Error: dstack_kms_url is empty in secret-vm.json"
         return 1
     fi
-    curl -s -k -X POST "$DSTACK_KMS_URL/prpc/GetTempCaCert" \
+    if [ -z "$DSTACK_APP_ID" ]; then
+        echo "Error: dstack_app_id is empty in secret-vm.json"
+        return 1
+    fi
+
+    # The SNP attestation report was already generated during setup_env() and
+    # saved as report.bin (relative to the calling context, typically /tmp).
+    # ASK and VCEK are already base64-encoded in global vars ASK_B64 / VCEK_B64.
+
+    # Compute compose_hash and rootfs_hash (these are also in the cmdline
+    # so they are covered by the hardware MEASUREMENT).
+    local compose_hash
+    compose_hash=$(sha256sum "$CONFIG_DIR/docker-compose.yaml" | cut -f1 -d' ')
+    local rootfs_hash
+    rootfs_hash=$(sha256sum /dev/sr0 | cut -f1 -d' ')
+
+    # Read image fingerprints written by the VM launcher (start_vm_*.sh).
+    # These bind kernel/initrd to the hardware MEASUREMENT so the KMS can
+    # recompute and verify that compose_hash/rootfs_hash are genuine.
+    local fp_file="$CONFIG_DIR/sev_image_fingerprints.json"
+    local kernel_hash="" initrd_hash="" vcpus=1 vcpu_type="EPYC" ovmf_hash=""
+    local docker_files_hash=""
+    local sev_hashes_table_gpa=0 sev_es_reset_eip=0 ovmf_sections="[]"
+    if [ -f "$fp_file" ]; then
+        kernel_hash=$(jq -r '.kernel_hash // empty' "$fp_file")
+        initrd_hash=$(jq -r '.initrd_hash // empty' "$fp_file")
+        vcpus=$(jq -r '.vcpus // 1' "$fp_file")
+        vcpu_type=$(jq -r '.vcpu_type // "EPYC"' "$fp_file")
+        ovmf_hash=$(jq -r '.ovmf_hash // empty' "$fp_file")
+        # OVMF-derived fields (written by extract_ovmf_info.py via start_vm_*.sh).
+        # When present the KMS verifies MEASUREMENT without the OVMF file on disk.
+        sev_hashes_table_gpa=$(jq -r '.sev_hashes_table_gpa // 0' "$fp_file")
+        sev_es_reset_eip=$(jq -r '.sev_es_reset_eip // 0' "$fp_file")
+        ovmf_sections=$(jq -c '.ovmf_sections // []' "$fp_file")
+    fi
+    # Optional: compute docker_additional_files_hash if docker-files.tar exists.
+    if [ -f "$CONFIG_DIR/docker-files.tar" ]; then
+        docker_files_hash=$(sha256sum "$CONFIG_DIR/docker-files.tar" | cut -f1 -d' ')
+    fi
+
+    # Base64-encode the raw SNP report for transport.
+    local report_b64
+    report_b64=$(base64 -w0 report.bin)
+
+    # Build the JSON payload for /prpc/GetAppKeyAmd.
+    local payload
+    payload=$(jq -n \
+        --arg snp_report "$report_b64" \
+        --arg ask_pem "$ASK_B64" \
+        --arg vcek_pem "$VCEK_B64" \
+        --arg app_id "$DSTACK_APP_ID" \
+        --arg compose_hash "$compose_hash" \
+        --arg rootfs_hash "$rootfs_hash" \
+        --arg kernel_hash "$kernel_hash" \
+        --arg initrd_hash "$initrd_hash" \
+        --argjson vcpus "$vcpus" \
+        --arg vcpu_type "$vcpu_type" \
+        --arg ovmf_hash "$ovmf_hash" \
+        --arg docker_files_hash "$docker_files_hash" \
+        --argjson sev_hashes_table_gpa "$sev_hashes_table_gpa" \
+        --argjson sev_es_reset_eip "$sev_es_reset_eip" \
+        --argjson ovmf_sections "$ovmf_sections" \
+        '{
+            snp_report: $snp_report,
+            ask_pem: $ask_pem,
+            vcek_pem: $vcek_pem,
+            app_id: $app_id,
+            compose_hash: $compose_hash,
+            rootfs_hash: $rootfs_hash,
+            kernel_hash: $kernel_hash,
+            initrd_hash: $initrd_hash,
+            vcpus: $vcpus,
+            vcpu_type: $vcpu_type,
+            ovmf_hash: $ovmf_hash,
+            docker_files_hash: $docker_files_hash,
+            sev_hashes_table_gpa: $sev_hashes_table_gpa,
+            sev_es_reset_eip: $sev_es_reset_eip,
+            ovmf_sections: $ovmf_sections
+        }')
+
+    curl -s -k -X POST "$DSTACK_KMS_URL/prpc/GetAppKeyAmd" \
         -H "Content-Type: application/json" \
-        -d '{}' > /tmp/temp_ca.json
-
-    jq -r .temp_ca_cert /tmp/temp_ca.json > /tmp/ca.crt
-    jq -r .temp_ca_key /tmp/temp_ca.json > /tmp/ca.key
-
-    dstack-util gen-ra-cert \
-        --ca-cert /tmp/ca.crt \
-        --ca-key /tmp/ca.key \
-        --cert-path /tmp/client.crt \
-        --key-path /tmp/client.key
-
-    local rootfs_hash=$(sha256sum /dev/sr0 | cut -f 1 -d ' ')
-    local cpu_count=$(lscpu -J | jq -r '.lscpu[4].data')
-    local memory_size=$(awk '/MemTotal/ {print $2 * 1024}' /proc/meminfo)
-
-    curl -s -k \
-        --cert /tmp/client.crt \
-        --key /tmp/client.key \
-        -X POST \
-        "$DSTACK_KMS_URL/prpc/GetAppKey" \
-        -H "Content-Type: application/json" \
-        -d "{
-            \"api_version\": 1, 
-            \"vm_config\": \"{\\\"spec_version\\\":1,\\\"os_image_hash\\\":\\\"$rootfs_hash\\\",\\\"cpu_count\\\":$cpu_count,\\\"memory_size\\\":$memory_size,\\\"pci_hole64_size\\\":0,\\\"hugepages\\\":false,\\\"num_gpus\\\":0,\\\"num_nvswitches\\\":0,\\\"hotplug_off\\\":false}\"
-        }"
+        -d "$payload"
 }
 
 schedule_certs_renewal() {

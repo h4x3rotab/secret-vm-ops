@@ -51,6 +51,9 @@ GKMS_KEY_FILE=/tmp/gkms_key.json
 GRAMINE_KMS_URL=$(jq -r '.gramine_kms_url // empty' $CONFIG_FILE)
 DSTACK_KMS_URL=$(jq -r '.dstack_kms_url // empty' $CONFIG_FILE)
 DSTACK_ENV=$(jq -r '.dstack_env // empty' $CONFIG_FILE)
+# 20-byte (hex) application identifier used by dstack KMS on AMD.
+# Operator sets this in secret-vm.json alongside dstack_kms_url.
+DSTACK_APP_ID=$(jq -r '.dstack_app_id // empty' $CONFIG_FILE)
 
 TRUST_SERVER_URL=$(jq -r '.trust_server_url // empty' $CONFIG_FILE)
 
