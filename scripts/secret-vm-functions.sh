@@ -804,13 +804,24 @@ dstack_kms_get_appkey() {
         docker_files_hash=$(sha256sum "$CONFIG_DIR/docker-files.tar" | cut -f1 -d' ')
     fi
 
-    # Base64-encode the raw SNP report for transport.
+    # Encode byte fields for pRPC JSON transport.
+    # NOTE: this endpoint uses hex strings for protobuf `bytes` fields.
     if [ ! -f report.bin ]; then
         echo "Error: report.bin not found. Run from a writable directory or ensure setup_env completed successfully."
         return 1
     fi
-    local report_b64
-    report_b64=$(bin_file_to_b64_string report.bin)
+    local report_hex
+    report_hex=$(bin_file_to_hex_string report.bin)
+
+    local ask_pem_hex
+    local vcek_pem_hex
+    if [ -f /tmp/certs/ask.pem ] && [ -f /tmp/certs/vcek.pem ]; then
+        ask_pem_hex=$(bin_file_to_hex_string /tmp/certs/ask.pem)
+        vcek_pem_hex=$(bin_file_to_hex_string /tmp/certs/vcek.pem)
+    else
+        echo "Error: /tmp/certs/ask.pem or /tmp/certs/vcek.pem not found"
+        return 1
+    fi
 
     # Normalize app_id: allow operators to put 0x-prefixed values in config.
     local app_id_normalized="${DSTACK_APP_ID#0x}"
@@ -819,9 +830,9 @@ dstack_kms_get_appkey() {
     # Build the JSON payload for /prpc/GetAppKeyAmd.
     local payload
     payload=$(jq -n \
-        --arg snp_report "$report_b64" \
-        --arg ask_pem "$ASK_B64" \
-        --arg vcek_pem "$VCEK_B64" \
+        --arg snp_report "$report_hex" \
+        --arg ask_pem "$ask_pem_hex" \
+        --arg vcek_pem "$vcek_pem_hex" \
         --arg app_id "$app_id_normalized" \
         --arg compose_hash "$compose_hash" \
         --arg rootfs_hash "$rootfs_hash" \
@@ -851,23 +862,6 @@ dstack_kms_get_appkey() {
             sev_es_reset_eip: $sev_es_reset_eip,
             ovmf_sections: $ovmf_sections
         }')
-
-    if [ "${DSTACK_KMS_DEBUG:-}" = "1" ] || [ "${DSTACK_KMS_DEBUG:-}" = "true" ]; then
-        mkdir -p /tmp/dstack-kms-debug
-        echo "$payload" > /tmp/dstack-kms-debug/get_app_key_amd_payload.json
-        echo "Saved request payload to /tmp/dstack-kms-debug/get_app_key_amd_payload.json"
-        echo "Payload JSON validation:"
-        jq . /tmp/dstack-kms-debug/get_app_key_amd_payload.json >/dev/null && echo "OK" || echo "FAILED"
-        echo "Field lengths:"
-        echo "  snp_report: ${#report_b64}"
-        echo "  ask_pem: ${#ASK_B64}"
-        echo "  vcek_pem: ${#VCEK_B64}"
-        echo "  app_id: ${#app_id_normalized}"
-        curl -sS -v -k -X POST "$DSTACK_KMS_URL/prpc/GetAppKeyAmd" \
-            -H "Content-Type: application/json" \
-            -d "$payload" 2> /tmp/dstack-kms-debug/get_app_key_amd_curl.stderr | tee /tmp/dstack-kms-debug/get_app_key_amd_response.json
-        return 0
-    fi
 
     curl -s -k -X POST "$DSTACK_KMS_URL/prpc/GetAppKeyAmd" \
         -H "Content-Type: application/json" \
