@@ -66,9 +66,9 @@ setup_env() {
     # Combine pubkey and VM_UID into report data
     local report_data="${pubkey}${VM_UID}"
 
-    snpguest report report.bin <(generate_amd_report_data $report_data)
+    snpguest report /tmp/report.bin <(generate_amd_report_data $report_data)
 
-    QUOTE=$(bin_file_to_b64_string report.bin)
+    QUOTE=$(bin_file_to_b64_string /tmp/report.bin)
 
     echo "Fetching AMD certificates from KDS..."
     mkdir -p /tmp/certs
@@ -80,7 +80,7 @@ setup_env() {
     fi
 
     # 2. Fetch VCEK certificate using the report 
-    if ! snpguest fetch vcek pem /tmp/certs report.bin; then
+    if ! snpguest fetch vcek pem /tmp/certs /tmp/report.bin; then
         echo "Error: Failed to fetch VCEK certificate from AMD KDS"
         return 1
     fi
@@ -806,12 +806,12 @@ dstack_kms_get_appkey() {
 
     # Encode byte fields for pRPC JSON transport.
     # NOTE: this endpoint uses hex strings for protobuf `bytes` fields.
-    if [ ! -f report.bin ]; then
-        echo "Error: report.bin not found. Run from a writable directory or ensure setup_env completed successfully."
+    if [ ! -f /tmp/report.bin ]; then
+        echo "Error: /tmp/report.bin not found. Ensure setup_env completed successfully."
         return 1
     fi
     local report_hex
-    report_hex=$(bin_file_to_hex_string report.bin)
+    report_hex=$(bin_file_to_hex_string /tmp/report.bin)
 
     local ask_pem_hex
     local vcek_pem_hex
