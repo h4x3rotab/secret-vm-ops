@@ -32,7 +32,7 @@ bin_file_to_hex_string() {
 
 bin_file_to_b64_string() {
     local filename="$1" 
-    base64 -w 0 $filename
+    base64 "$filename" | tr -d '\n'
 }
 
 b64_string_to_bin_file() {
