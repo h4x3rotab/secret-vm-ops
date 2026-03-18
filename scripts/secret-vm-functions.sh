@@ -183,9 +183,20 @@ setup_docker() {
             rm -f .env
         else
             local response=$(dstack_kms_get_appkey)
-            local private_key=$(echo $response | jq -r '.env_crypt_key // empty')
-            if [[ "$private_key" == "" ]]; then
+            # key_provider_pubkey and env_crypt_key are base64-encoded bytes in pRPC JSON.
+            local kp_pubkey_b64=$(echo "$response" | jq -r '.key_provider_pubkey // empty')
+            local env_key_b64=$(echo "$response" | jq -r '.env_crypt_key // empty')
+            if [[ "$kp_pubkey_b64" == "" || "$env_key_b64" == "" ]]; then
                 echo "Dstack KMS error: $response"
+                return 1
+            fi
+            # Decode base64 → hex for crypt-tool.
+            local kp_pubkey_hex=$(echo "$kp_pubkey_b64" | base64 -d | xxd -p -c 256)
+            local env_key_hex=$(echo "$env_key_b64" | base64 -d | xxd -p -c 256)
+            # Decrypt: ECDH(vm_sk=SHA256(SEED), kms_ephem_pk) → Aes128Siv → raw X25519 privkey (hex).
+            local private_key=$(crypt-tool decrypt -s "$SEED" -d "$env_key_hex" -p "$kp_pubkey_hex")
+            if ! test_valid_hex_data "private_key"; then
+                echo "Dstack KMS: failed to decrypt env key"
                 return 1
             fi
             local env_response=$(crypt-tool decrypt-dstack-env --privkey $private_key --data $DSTACK_ENV)
@@ -414,9 +425,21 @@ get_master_secret() {
     elif [ "$KMS" = "dstack" ]; then
         echo "Using DStack KMS to fetch master secret..."
         local response=$(dstack_kms_get_appkey)
-        MASTER_SECRET=$(echo $response | jq '.disk_crypt_key // empty')
-        if [[ "$MASTER_SECRET" == "" ]]; then
+        # key_provider_pubkey is the KMS ephemeral X25519 pubkey (base64-encoded bytes in pRPC JSON).
+        local kp_pubkey_b64=$(echo "$response" | jq -r '.key_provider_pubkey // empty')
+        # disk_crypt_key is the AES128-SIV encrypted disk key (base64-encoded bytes in pRPC JSON).
+        local disk_key_b64=$(echo "$response" | jq -r '.disk_crypt_key // empty')
+        if [[ "$kp_pubkey_b64" == "" || "$disk_key_b64" == "" ]]; then
             echo "Dstack KMS error: $response"
+            return 1
+        fi
+        # Decode base64 → hex for crypt-tool.
+        local kp_pubkey_hex=$(echo "$kp_pubkey_b64" | base64 -d | xxd -p -c 256)
+        local disk_key_hex=$(echo "$disk_key_b64" | base64 -d | xxd -p -c 256)
+        # Decrypt: ECDH(vm_sk=SHA256(SEED), kms_ephem_pk) → Aes128Siv → plaintext.
+        MASTER_SECRET=$(crypt-tool decrypt -s "$SEED" -d "$disk_key_hex" -p "$kp_pubkey_hex")
+        if ! test_valid_hex_data "MASTER_SECRET"; then
+            echo "Dstack KMS: failed to decrypt disk key"
             return 1
         fi
         echo "Getting master key: Done."
