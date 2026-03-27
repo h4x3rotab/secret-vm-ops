@@ -5,6 +5,9 @@
 #include <assert.h>
 #include <cstring>
 #include <vector>
+#include <stdexcept>
+#include <cstdarg>
+
 #include "sgx_dcap_quoteverify.h"
 
 namespace Hex {
@@ -180,6 +183,7 @@ struct tdx_quote_t {
         uint8_t rtmr2 [48];
         uint8_t rtmr3 [48];
         uint8_t report_data [64];
+        uint32_t signature_len;
 };
     
 #pragma pack (pop)
@@ -216,11 +220,16 @@ struct JsonObj
                 printf(fmt ? fmt : "%d", n);
         }
 
-        template <uint32_t n>
-        void Value(const uint8_t (&p)[n], const char*)
+        void ValueHex(const uint8_t* p, uint32_t n)
         {
                 Quotes q;
                 Hex::PrintToFile(p, n, stdout);
+        }
+
+        template <uint32_t n>
+        void Value(const uint8_t (&p)[n], const char*)
+        {
+                ValueHex(p, n);
         }
 
         void AddElement(const char* sz)
@@ -240,6 +249,193 @@ struct JsonObj
                 Value(val, fmt);
         }
 };
+
+void ThrowF(const char* fmt, ...)
+{
+    char buf[0x400];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+
+    throw std::runtime_error(buf);    
+}
+
+struct MemSlice
+{
+    const uint8_t* m_p;
+    uint32_t m_n;
+
+    void EnsureHave(uint32_t n)
+    {
+        if  (n > m_n)
+            ThrowF("Underflow: need %u, have %u", n, m_n);
+    }
+
+    const uint8_t* Skip(uint32_t n)
+    {
+        EnsureHave(n);
+
+        auto pRet = m_p;
+        m_p += n;
+        m_n -= n;
+
+        return pRet;
+    }
+
+    template <typename T>
+    const T& Skip_As()
+    {
+        return *(const T*) Skip(sizeof(T));
+    }
+};
+
+uint8_t DecodeB64Char(char ch)
+{
+    if ((ch >= 'A') && (ch <= 'Z'))
+        return static_cast<uint8_t>(ch - 'A');
+
+    if ((ch >= 'a') && (ch <= 'z'))
+        return static_cast<uint8_t>(26 + ch - 'a');
+
+    if ((ch >= '0') && (ch <= '9'))
+        return static_cast<uint8_t>(52 + ch - '0');
+
+    switch (ch)
+    {
+    case '+':
+        return 62;
+
+    case '/':
+        return 63;
+    }
+
+    return 64; // invalid
+}
+
+std::vector<uint8_t> DecodeB64FromCert(const char* sz, uint32_t nLen)
+{
+    std::vector<uint8_t> vRet;
+    uint32_t nPhase = 0;
+
+    for (uint32_t i = 0; i < nLen; i++)
+    {
+        char ch = sz[i];
+        uint8_t val = DecodeB64Char(ch);
+
+        if (val == 64)
+        {
+            if ('\n' == ch)
+                continue;
+
+            if ('=' == ch)
+                break;
+
+            ThrowF("invalid b64 char: %c", ch);
+        }
+
+        switch (nPhase)
+        {
+        case 0:
+            vRet.push_back(val << 2);
+            nPhase = 1;
+            break;
+
+        case 1:
+            vRet.back() |= (val >> 4);
+            vRet.push_back(val << 4);
+            nPhase = 2;
+            break;
+
+        case 2:
+            vRet.back() |= (val >> 2);
+            vRet.push_back(val << 6);
+            nPhase = 3;
+            break;
+
+        case 3:
+            vRet.back() |= val;
+            nPhase = 0;
+        }
+    }
+
+    return vRet;
+}
+
+MemSlice FindAsn1Value(MemSlice inp, const uint8_t* pOid, uint32_t nOid)
+{
+    MemSlice ret = { 0, 0 };
+
+    const auto* pBlock = (const uint8_t*) memmem(inp.m_p, inp.m_n, pOid, nOid);
+    if (!pBlock)
+        return ret;
+
+    inp.Skip((uint32_t) (nOid + (pBlock - inp.m_p)));
+
+    inp.Skip(1); // Tag 0x04
+
+    uint32_t nFieldLen = *inp.Skip(1);
+
+    if (0x80 & nFieldLen)
+    {
+        auto nLenLen = 0x7f & nFieldLen;
+        nFieldLen = 0;
+
+        while (nLenLen--)
+        {
+            nFieldLen <<= 8;
+            nFieldLen |= *inp.Skip(1);
+        }
+    }
+
+    ret.m_p = inp.Skip(nFieldLen);
+    ret.m_n = nFieldLen;
+
+    return ret;
+
+}
+
+bool FindMachineId(MemSlice& ms)
+{
+    const auto& ql_auth = ms.Skip_As<sgx_ql_auth_data_t>();
+    ms.Skip(ql_auth.size);
+
+    const auto& ql_cert = ms.Skip_As<sgx_ql_certification_data_t>();
+    ms.EnsureHave(ql_cert.size);
+    ms.m_n = ql_cert.size;
+
+    static const char szMrk0[] = "-----BEGIN CERTIFICATE-----";
+    static const char szMrk1[] = "-----END CERTIFICATE-----";
+
+    auto sz0 = strstr((const char*) ms.m_p, szMrk0);
+    auto sz1 = strstr((const char*) ms.m_p, szMrk1);
+    if (!(sz0 && sz1) || (sz0 > sz1))
+        return false; // can't find leaf certificate
+
+    auto szCert = sz0 + sizeof(szMrk0) - 1;
+    auto nCert = (uint32_t) (sz1 - szCert);
+    auto vCert = DecodeB64FromCert(szCert, nCert);
+    if (vCert.empty())
+        return false; // decoded cert is empty
+
+    static const uint8_t ppid_oid[] = {
+        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF8, 0x4D, 0x01, 0x0D, 0x01,
+    };
+
+    ms.m_p = &vCert.front();
+    ms.m_n = (uint32_t) vCert.size();
+    ms = FindAsn1Value(ms, ppid_oid, sizeof(ppid_oid));
+
+    if (!ms.m_p)
+        return false; // cert has no ppid
+
+    static const uint8_t ppid_inner_oid[] = {
+        0x06, 0x0A, 0x2A, 0x86, 0x48, 0x86, 0xF8, 0x4D, 0x01, 0x0D, 0x01, 0x01
+    };
+    
+    ms = FindAsn1Value(ms, ppid_inner_oid, sizeof(ppid_inner_oid));
+    return !!ms.m_p;
+}
 
 int main(int argc, char *argv[])
 {
@@ -303,6 +499,10 @@ int main(int argc, char *argv[])
 
                 if (nQuote >= sizeof(tdx_quote_hdr_t))
                 {
+                        MemSlice ms;
+                        ms.m_p = &vQuote.front();
+                        ms.m_n = nQuote;
+
                         const tdx_quote_hdr_t& hdr = *reinterpret_cast<const tdx_quote_hdr_t*>(&vQuote.front());
 
                         obj0.AddElement("quote");
@@ -311,24 +511,59 @@ int main(int argc, char *argv[])
                         obj1.AddField("version", hdr.version);
                         obj1.AddField("tee_type", hdr.tee_type, "%08x");
 
-                        if ((4 == hdr.version) && (0x81 == hdr.tee_type) && (nQuote >= sizeof(tdx_quote_t)))
+                        bool bFindMachineId = false;
+
+                        switch (hdr.version)
                         {
-                                const tdx_quote_t& quote = *reinterpret_cast<const tdx_quote_t*>(&vQuote.front());
-                                obj1.AddField("tcb_svn", quote.tcb_svn);
-                                obj1.AddField("mr_seam", quote.mr_seam);
-                                obj1.AddField("mr_signer_seam", quote.mr_signer_seam);
-                                obj1.AddField("td_attributes", quote.td_attributes);
-                                obj1.AddField("xfam", quote.xfam);
-                                obj1.AddField("mr_td", quote.mr_td);
-                                obj1.AddField("mr_config_id", quote.mr_config_id);
-                                obj1.AddField("mr_owner", quote.mr_owner);
-                                obj1.AddField("mr_config", quote.mr_config);
-                                obj1.AddField("rtmr0", quote.rtmr0);
-                                obj1.AddField("rtmr1", quote.rtmr1);
-                                obj1.AddField("rtmr2", quote.rtmr2);
-                                obj1.AddField("rtmr3", quote.rtmr3);
-                                obj1.AddField("report_data", quote.report_data);
+                        case 3:
+                                {
+                                        const auto& q = ms.Skip_As<sgx_quote_t>();
+                                        ms.EnsureHave(q.signature_len);
+                                        ms.m_n = q.signature_len;
+
+                                        ms.Skip_As<sgx_ql_ecdsa_sig_data_t>();
+                                        bFindMachineId = true;
+                                }
+
+                                break;
+
+                        case 4:
+                                if ((0x81 == hdr.tee_type) && (nQuote >= sizeof(tdx_quote_t)))
+                                {
+                                        const auto& quote = ms.Skip_As<tdx_quote_t>();
+
+                                        obj1.AddField("tcb_svn", quote.tcb_svn);
+                                        obj1.AddField("mr_seam", quote.mr_seam);
+                                        obj1.AddField("mr_signer_seam", quote.mr_signer_seam);
+                                        obj1.AddField("td_attributes", quote.td_attributes);
+                                        obj1.AddField("xfam", quote.xfam);
+                                        obj1.AddField("mr_td", quote.mr_td);
+                                        obj1.AddField("mr_config_id", quote.mr_config_id);
+                                        obj1.AddField("mr_owner", quote.mr_owner);
+                                        obj1.AddField("mr_config", quote.mr_config);
+                                        obj1.AddField("rtmr0", quote.rtmr0);
+                                        obj1.AddField("rtmr1", quote.rtmr1);
+                                        obj1.AddField("rtmr2", quote.rtmr2);
+                                        obj1.AddField("rtmr3", quote.rtmr3);
+                                        obj1.AddField("report_data", quote.report_data);
+
+                                        ms.EnsureHave(quote.signature_len);
+                                        ms.m_n = quote.signature_len;
+
+                                        ms.Skip(sizeof(sgx_ql_ecdsa_sig_data_t) + 6);
+                                        bFindMachineId = true;
+                                }
+                                break;
+
                         }
+
+
+                        if (bFindMachineId && FindMachineId(ms))
+                        {
+                                obj1.AddElement("machine_id");
+                                obj1.ValueHex(ms.m_p, ms.m_n);
+                        }
+
                         
                 }
          
