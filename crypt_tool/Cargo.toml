@@ -12,7 +12,7 @@ x25519-dalek = { version = "=2.0.1", default-features = false, features = [
 aes-siv = "0.5"
 aes-gcm = "0.10.3"
 base64 = "0.22.1"
-rand = "0.7.3"
+rand = "0.9.3"
 curve25519-dalek = "=3.2.1"
 ed25519-dalek = "=1.0.1"
 ed25519 = "1"
