@@ -808,7 +808,13 @@ finalize() {
     cat <<EOF > /run/systemd/system/secret-vm-attest-rest.service.d/env.conf
 [Service]
 Environment="SECRETVM_SECURE=true"
+EnvironmentFile=-$SECRET_FS_MOUNT_POINT/ita.env
 EOF
+
+    rm -f $SECRET_FS_MOUNT_POINT/ita.env
+    if [ -f "${DOCKER_WD}/.env" ]; then
+        grep -E "^SECRETVM_ITA_KEYS=" "${DOCKER_WD}/.env" > $SECRET_FS_MOUNT_POINT/ita.env || true
+    fi
     systemctl daemon-reload
     systemctl restart secret-vm-attest-rest
     echo "Switching REST server to HTTPS: Done."
