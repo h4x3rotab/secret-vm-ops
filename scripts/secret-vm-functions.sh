@@ -331,6 +331,7 @@ write_system_info() {
         + ( if has("private_mode") then { private_mode: .private_mode } else {} end )
         + ( if has("secretvm_dev_token") then { secretvm_dev_token: .secretvm_dev_token } else {} end )
         + ( if has("endpoints_mask")     then { endpoints_mask: .endpoints_mask }         else {} end )
+        + ( if has("ita_keys")           then { ita_keys: .ita_keys }                     else {} end )
     ' "$CONFIG_FILE" > "$out"; then
         echo "system_info.json written to $out"
     else
@@ -814,7 +815,13 @@ finalize() {
     cat <<EOF > /run/systemd/system/secret-vm-attest-rest.service.d/env.conf
 [Service]
 Environment="SECRETVM_SECURE=true"
+EnvironmentFile=-$SECRET_FS_MOUNT_POINT/ita.env
 EOF
+
+    rm -f $SECRET_FS_MOUNT_POINT/ita.env
+    if [ -f "${DOCKER_WD}/.env" ]; then
+        grep -E "^SECRETVM_ITA_KEYS=" "${DOCKER_WD}/.env" > $SECRET_FS_MOUNT_POINT/ita.env || true
+    fi
     systemctl daemon-reload
     systemctl restart secret-vm-attest-rest
     echo "Switching REST server to HTTPS: Done."
