@@ -238,9 +238,24 @@ setup_docker() {
         echo "Using DStack to fetch docker credentials from environment..."
         # If .env was created above (usr/.env), load it into environment
         if [ -f .env ]; then
-            set -a
-            source .env
-            set +a
+            ALLOWED_VARS=" SECRET_VM_DOCKER_USERNAME SECRET_VM_DOCKER_PASSWORD "
+            
+            while IFS='=' read -r key value || [ -n "$key" ]; do
+                key=$(echo "$key" | xargs)
+                [[ -z "$key" || "$key" =~ ^# ]] && continue
+                
+                if [[ "$ALLOWED_VARS" == *" $key "* ]]; then
+                    if [[ "$value" == \"*\" ]]; then
+                        value="${value%\"}"
+                        value="${value#\"}"
+                    elif [[ "$value" == \'*\' ]]; then
+                        value="${value%\'}"
+                        value="${value#\'}"
+                    fi
+                    
+                    export "$key=$value"
+                fi
+            done < .env
         fi
 
         local docker_username="${SECRET_VM_DOCKER_USERNAME:-}"
@@ -965,9 +980,23 @@ renew_certificates() {
 setup_fluentbit() {
     echo "Setting up fluent-bit..."
     if [ -f "${DOCKER_WD}/.env" ]; then
-      set -a
-      source "${DOCKER_WD}/.env"
-      set +a
+        ALLOWED_VARS=" SECRET_VM_LFWD_HOST SECRET_VM_LFWD_PORT SECRET_VM_LFWD_URI SECRET_VM_LFWD_TLS SECRET_VM_LFWD_HTTP_USER SECRET_VM_LFWD_HTTP_PASSWD "
+      
+        while IFS='=' read -r key value || [ -n "$key" ]; do
+            key=$(echo "$key" | xargs)
+            [[ -z "$key" || "$key" =~ ^# ]] && continue
+          
+            if [[ "$ALLOWED_VARS" == *" $key "* ]]; then
+                if [[ "$value" == \"*\" ]]; then
+                    value="${value%\"}"
+                    value="${value#\"}"
+                elif [[ "$value" == \'*\' ]]; then
+                    value="${value%\'}"
+                    value="${value#\'}"
+                fi
+                export "$key=$value"
+            fi
+        done < "${DOCKER_WD}/.env"
     else
       echo ".env file not found, skipping fluent-bit setup"
       return
