@@ -720,6 +720,14 @@ mount_secret_fs() {
     echo "Mounting encrypted file system..."
     mkdir -p $SECRET_FS_MOUNT_POINT
     mount /dev/mapper/encrypted_volume $SECRET_FS_MOUNT_POINT
+
+    # Auto-expand LUKS and ext4 if host disk was resized
+    dev_sectors=$(blockdev --getsz "$fs_container_path")
+    dm_sectors=$(blockdev --getsz /dev/mapper/encrypted_volume)
+    if [ "$dev_sectors" -gt "$dm_sectors" ]; then
+        echo -n "$fs_passwd" | cryptsetup resize encrypted_volume
+        resize2fs /dev/mapper/encrypted_volume
+    fi
 }
 
 generate_attestation() {
