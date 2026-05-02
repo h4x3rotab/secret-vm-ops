@@ -373,6 +373,7 @@ write_system_info() {
         + ( if has("private_mode") then { private_mode: .private_mode } else {} end )
         + ( if has("secretvm_dev_token") then { secretvm_dev_token: .secretvm_dev_token } else {} end )
         + ( if has("endpoints_mask")     then { endpoints_mask: .endpoints_mask }         else {} end )
+        + ( if has("ita_keys")           then { ita_keys: .ita_keys }                     else {} end )
     ' "$CONFIG_FILE" > "$out"; then
         echo "system_info.json written to $out"
     else
