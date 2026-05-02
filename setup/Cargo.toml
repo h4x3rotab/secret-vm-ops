@@ -1,0 +1,16 @@
+[package]
+name = "svm-setup"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+svm-common.workspace = true
+#svm-attestation.workspace = true
+#svm-kms.workspace = true
+tracing.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+which.workspace = true
+reqwest.workspace = true
+openssl = "0.10.75"
