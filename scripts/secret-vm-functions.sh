@@ -346,6 +346,7 @@ write_system_info() {
         + ( if has("private_mode") then { private_mode: .private_mode } else {} end )
         + ( if has("secretvm_dev_token") then { secretvm_dev_token: .secretvm_dev_token } else {} end )
         + ( if has("endpoints_mask")     then { endpoints_mask: .endpoints_mask }         else {} end )
+        + ( if has("ita_keys")           then { ita_keys: .ita_keys }                     else {} end )
     ' "$CONFIG_FILE" > "$out"; then
         echo "system_info.json written to $out"
     else
@@ -686,6 +687,14 @@ mount_secret_fs() {
     echo "Mounting encrypted file system..."
     mkdir -p $SECRET_FS_MOUNT_POINT
     mount /dev/mapper/encrypted_volume $SECRET_FS_MOUNT_POINT
+
+    # Auto-expand LUKS and ext4 if host disk was resized
+    dev_sectors=$(blockdev --getsz "$fs_container_path")
+    dm_sectors=$(blockdev --getsz /dev/mapper/encrypted_volume)
+    if [ "$dev_sectors" -gt "$dm_sectors" ]; then
+        echo -n "$fs_passwd" | cryptsetup resize encrypted_volume
+        resize2fs /dev/mapper/encrypted_volume
+    fi
 }
 
 generate_attestation() {
@@ -821,7 +830,13 @@ finalize() {
     cat <<EOF > /run/systemd/system/secret-vm-attest-rest.service.d/env.conf
 [Service]
 Environment="SECRETVM_SECURE=true"
+EnvironmentFile=-$SECRET_FS_MOUNT_POINT/ita.env
 EOF
+
+    rm -f $SECRET_FS_MOUNT_POINT/ita.env
+    if [ -f "${DOCKER_WD}/.env" ]; then
+        grep -E "^SECRETVM_ITA_KEYS=" "${DOCKER_WD}/.env" > $SECRET_FS_MOUNT_POINT/ita.env || true
+    fi
     systemctl daemon-reload
     systemctl restart secret-vm-attest-rest
     echo "Switching REST server to HTTPS: Done."
