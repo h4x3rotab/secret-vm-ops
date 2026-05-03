@@ -7,6 +7,7 @@ use tracing::{debug, info};
 
 pub mod constants;
 mod platform;
+pub mod state;
 
 pub use platform::Platform;
 

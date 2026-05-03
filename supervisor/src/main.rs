@@ -1,7 +1,7 @@
 use clap::Parser;
 use std::collections::HashMap;
 use std::path::Path;
-use svm_common::{Platform, constants};
+use svm_common::{Platform, constants, state::VmStatus};
 //use svm_kms::{KmsProvider, create_kms_client};
 use svm_setup::{
     SetupRunner,
@@ -56,6 +56,8 @@ fn parse_kms_provider(provider: &str) -> anyhow::Result<KmsProvider> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing();
+    VmStatus::Initializing.publish();
+
     let args = Args::parse();
 
     info!("Starting Secret VM Supervisor...");
@@ -139,6 +141,7 @@ async fn main() -> anyhow::Result<()> {
 
     // --- Setup Execution ---
     if let Err(e) = setup_runner.run_all() {
+        VmStatus::InitFailed.publish();
         error!("System setup failed: {}", e);
         return Err(e.into());
     }
