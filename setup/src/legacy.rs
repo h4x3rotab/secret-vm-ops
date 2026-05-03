@@ -1,6 +1,6 @@
 use super::SetupTask;
 use std::path::Path;
-use svm_common::{SvmResult, run_cmd_inherit};
+use svm_common::{SvmResult, run_cmd_traced};
 use tracing::info;
 
 pub struct LegacyStartSetup;
@@ -17,7 +17,7 @@ impl SetupTask for LegacyStartSetup {
     fn run(&self) -> SvmResult<()> {
         info!("Executing /usr/bin/secret-vm-start.sh...");
 
-        run_cmd_inherit("bash", &["/usr/bin/secret-vm-start.sh"])?;
+        run_cmd_traced("bash", &["/usr/bin/secret-vm-start.sh"])?;
 
         std::fs::write("/var/run/svm_legacy_start.done", b"")?;
         Ok(())

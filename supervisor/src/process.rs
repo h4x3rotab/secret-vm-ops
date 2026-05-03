@@ -77,21 +77,19 @@ async fn supervisor_loop(config: ProgramConfig, mut shutdown_rx: broadcast::Rece
         match cmd.spawn() {
             Ok(mut child) => {
                 if let Some(stdout) = child.stdout.take() {
-                    let prog_name = config.name.clone();
                     tokio::spawn(async move {
                         let mut reader = BufReader::new(stdout).lines();
                         while let Ok(Some(line)) = reader.next_line().await {
-                            tracing::info!(service = %prog_name, "{}", line);
+                            info!("{}", line);
                         }
                     });
                 }
 
                 if let Some(stderr) = child.stderr.take() {
-                    let prog_name = config.name.clone();
                     tokio::spawn(async move {
                         let mut reader = BufReader::new(stderr).lines();
                         while let Ok(Some(line)) = reader.next_line().await {
-                            tracing::warn!(service = %prog_name, "{}", line);
+                            info!("{}", line);
                         }
                     });
                 }

@@ -1,6 +1,5 @@
 use super::SetupTask;
-use std::path::Path;
-use svm_common::{SvmResult, run_cmd_inherit};
+use svm_common::{SvmResult, run_cmd_traced};
 use tracing::info;
 
 pub struct LegacyNetworkSetup;
@@ -13,7 +12,7 @@ impl SetupTask for LegacyNetworkSetup {
     fn run(&self) -> SvmResult<()> {
         info!("Executing /usr/bin/secret-vm-network-setup.sh...");
 
-        run_cmd_inherit("bash", &["/usr/bin/secret-vm-network-setup.sh"])?;
+        run_cmd_traced("bash", &["/usr/bin/secret-vm-network-setup.sh"])?;
 
         Ok(())
     }

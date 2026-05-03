@@ -5,7 +5,6 @@ use svm_common::{Platform, constants};
 //use svm_kms::{KmsProvider, create_kms_client};
 use svm_setup::{
     SetupRunner,
-    legacy_network::LegacyNetworkSetup,
     legacy::LegacyStartSetup,
     //cert::{CertSetup, ChallengeType},
     //docker::DockerSetup,
@@ -13,6 +12,7 @@ use svm_setup::{
     //gpu::GpuSetup,
     //network::NetworkSetup,
     //tdx::IntelTdxSetup,
+    legacy_network::LegacyNetworkSetup,
 };
 use tokio::signal;
 use tokio::sync::broadcast;
@@ -34,6 +34,8 @@ struct Args {
 fn init_tracing() {
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
+        .without_time()
+        .with_target(false)
         .finish();
     tracing::subscriber::set_global_default(subscriber).expect("Failed to set tracing subscriber");
 }
