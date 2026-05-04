@@ -1,10 +1,13 @@
 use std::io::Write;
+use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
+use std::thread;
 use thiserror::Error;
-use tracing::debug;
+use tracing::{debug, info};
 
 pub mod constants;
 mod platform;
+pub mod state;
 
 pub use platform::Platform;
 
@@ -97,6 +100,43 @@ pub fn run_cmd_inherit(program: &str, args: &[&str]) -> SvmResult<()> {
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .spawn()?;
+
+    let status = child.wait()?;
+
+    if !status.success() {
+        return Err(SvmError::Setup(format!(
+            "'{} {:?}' failed with status: {}",
+            program, args, status
+        )));
+    }
+    Ok(())
+}
+
+pub fn run_cmd_traced(program: &str, args: &[&str]) -> SvmResult<()> {
+    debug!("Running `{} {}`", program, args.join(" "));
+
+    let mut child = Command::new(program)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let stdout = child.stdout.take().expect("Failed to capture stdout");
+    let stderr = child.stderr.take().expect("Failed to capture stderr");
+
+    thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().flatten() {
+            info!("{}", line);
+        }
+    });
+
+    thread::spawn(move || {
+        let reader = BufReader::new(stderr);
+        for line in reader.lines().flatten() {
+            info!("{}", line);
+        }
+    });
 
     let status = child.wait()?;
 
