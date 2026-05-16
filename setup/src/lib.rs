@@ -4,7 +4,7 @@ use tracing::info;
 // pub mod cert;
 // pub mod docker;
 // pub mod fs;
-// pub mod gpu;
+pub mod gpu;
 // pub mod network;
 // pub mod tdx;
 pub mod legacy;

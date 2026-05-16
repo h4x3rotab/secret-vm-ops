@@ -9,7 +9,7 @@ use svm_setup::{
     //cert::{CertSetup, ChallengeType},
     //docker::DockerSetup,
     //fs::FsSetup,
-    //gpu::GpuSetup,
+    gpu::GpuSetup,
     //network::NetworkSetup,
     //tdx::IntelTdxSetup,
     legacy_network::LegacyNetworkSetup,
@@ -99,9 +99,9 @@ async fn main() -> anyhow::Result<()> {
     // }
 
     // --- GPU ---
-    // if which(constants::NVIDIA_SMI_CMD).is_ok() {
-    //     setup_runner.add_task(Box::new(GpuSetup));
-    // }
+    if which(constants::NVIDIA_SMI_CMD).is_ok() {
+        setup_runner.add_task(Box::new(GpuSetup));
+    }
 
     // --- Filesystem ---
     // let kms_provider = parse_kms_provider(&svm_config.kms_provider)?;

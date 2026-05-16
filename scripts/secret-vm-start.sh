@@ -3,7 +3,6 @@
 source secret-vm-functions.sh
 
 # the order is crucial
-test -n "$GPU_MODE" && setup_gpu
 setup_env
 setup_secret_fs
 setup_docker

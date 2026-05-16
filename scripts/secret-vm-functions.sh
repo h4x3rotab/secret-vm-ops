@@ -78,13 +78,6 @@ setup_env() {
     echo "Setting up env: Done."
 }
 
-setup_gpu() {
-    echo "Setting up GPU..."
-    nvidia-smi conf-compute -srs 1
-    nvidia-ctk config --set nvidia-container-cli.no-cgroups --in-place
-    echo "Setting up GPU: Done"
-}
-
 setup_docker() {
     echo "Setting up Docker..."
 
