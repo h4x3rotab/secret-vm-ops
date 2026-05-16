@@ -126,14 +126,14 @@ pub fn run_cmd_traced(program: &str, args: &[&str]) -> SvmResult<()> {
 
     thread::spawn(move || {
         let reader = BufReader::new(stdout);
-        for line in reader.lines().flatten() {
+        for line in reader.lines().map_while(Result::ok) {
             info!("{}", line);
         }
     });
 
     thread::spawn(move || {
         let reader = BufReader::new(stderr);
-        for line in reader.lines().flatten() {
+        for line in reader.lines().map_while(Result::ok) {
             info!("{}", line);
         }
     });
