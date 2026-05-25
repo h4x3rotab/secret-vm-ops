@@ -347,6 +347,8 @@ write_system_info() {
         + ( if has("secretvm_dev_token") then { secretvm_dev_token: .secretvm_dev_token } else {} end )
         + ( if has("endpoints_mask")     then { endpoints_mask: .endpoints_mask }         else {} end )
         + ( if has("ita_keys")           then { ita_keys: .ita_keys }                     else {} end )
+        + ( if has("enable_ita_jwt")     then { enable_ita_jwt: .enable_ita_jwt }         else {} end )
+        + ( if has("enable_poc_jwt")     then { enable_poc_jwt: .enable_poc_jwt }         else {} end )
     ' "$CONFIG_FILE" > "$out"; then
         echo "system_info.json written to $out"
     else
