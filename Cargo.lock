@@ -1115,12 +1115,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
-name = "svm-common"
+name = "svm-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "svm-infra"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
- "hex",
- "thiserror",
+ "svm-core",
  "tracing",
 ]
 
@@ -1132,8 +1140,9 @@ dependencies = [
  "openssl",
  "reqwest",
  "serde_json",
- "svm-common",
+ "svm-core",
  "tempfile",
+ "thiserror",
  "tracing",
  "which",
 ]
@@ -1146,7 +1155,8 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
- "svm-common",
+ "svm-core",
+ "svm-infra",
  "svm-setup",
  "tokio",
  "tracing",

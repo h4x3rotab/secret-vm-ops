@@ -1,13 +1,19 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::process::Stdio;
-use svm_common::state::VmStatus;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::{Duration, sleep};
-use tracing::{debug, error, info};
+use tracing::{error, info};
+
+#[derive(Debug, Clone)]
+pub enum ProcessEvent {
+    Started(String),
+    Exited(String),
+    Crashed(String),
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ProgramConfig {
@@ -34,11 +40,12 @@ pub enum RestartPolicy {
 
 pub struct ProcessManager {
     programs: Vec<ProgramConfig>,
+    event_tx: mpsc::Sender<ProcessEvent>,
 }
 
 impl ProcessManager {
-    pub fn new(programs: Vec<ProgramConfig>) -> Self {
-        Self { programs }
+    pub fn new(programs: Vec<ProgramConfig>, event_tx: mpsc::Sender<ProcessEvent>) -> Self {
+        Self { programs, event_tx }
     }
 
     pub async fn run(self, shutdown_rx: broadcast::Receiver<()>) {
@@ -46,8 +53,9 @@ impl ProcessManager {
 
         for prog in self.programs {
             let rx = shutdown_rx.resubscribe();
+            let tx = self.event_tx.clone();
             join_set.spawn(async move {
-                supervisor_loop(prog, rx).await;
+                supervisor_loop(prog, rx, tx).await;
             });
         }
 
@@ -56,17 +64,17 @@ impl ProcessManager {
     }
 }
 
-async fn supervisor_loop(config: ProgramConfig, mut shutdown_rx: broadcast::Receiver<()>) {
+async fn supervisor_loop(
+    config: ProgramConfig,
+    mut shutdown_rx: broadcast::Receiver<()>,
+    event_tx: mpsc::Sender<ProcessEvent>,
+) {
     loop {
         if shutdown_rx.try_recv().is_ok() {
             break;
         }
 
         info!("Spawning program: '{}'", config.name);
-
-        if config.name == "Docker Compose" {
-            VmStatus::Preparing.publish();
-        }
 
         let mut cmd = Command::new(&config.command);
         cmd.args(&config.args)
@@ -78,6 +86,10 @@ async fn supervisor_loop(config: ProgramConfig, mut shutdown_rx: broadcast::Rece
         if let Some(dir) = &config.dir {
             cmd.current_dir(dir);
         }
+
+        let _ = event_tx
+            .send(ProcessEvent::Started(config.name.clone()))
+            .await;
 
         match cmd.spawn() {
             Ok(mut child) => {
@@ -99,41 +111,16 @@ async fn supervisor_loop(config: ProgramConfig, mut shutdown_rx: broadcast::Rece
                     });
                 }
 
-                if config.name == "Docker Compose" {
-                    tokio::spawn(async move {
-                        loop {
-                            sleep(Duration::from_secs(2)).await;
-
-                            let output = Command::new("docker").args(["ps", "-q"]).output().await;
-
-                            match output {
-                                Ok(out) => {
-                                    let stdout_str = String::from_utf8_lossy(&out.stdout);
-                                    if !stdout_str.trim().is_empty() {
-                                        info!("Docker containers detected. System is RUNNING.");
-                                        VmStatus::Running.publish();
-                                        break;
-                                    }
-                                }
-                                Err(e) => {
-                                    debug!("Failed to poll docker status (still preparing): {}", e);
-                                }
-                            }
-                        }
-                    });
-                }
-
                 tokio::select! {
                     status = child.wait() => {
                         match status {
                             Ok(s) => {
-                                if config.name == "Docker Compose" {
-                                    if s.success() {
-                                        VmStatus::Exited.publish();
-                                    } else {
-                                        VmStatus::Crashed.publish();
-                                    }
+                                if s.success() {
+                                    let _ = event_tx.send(ProcessEvent::Exited(config.name.clone())).await;
+                                } else {
+                                    let _ = event_tx.send(ProcessEvent::Crashed(config.name.clone())).await;
                                 }
+
                                 info!("Program '{}' exited with status: {}", config.name, s);
                                 match config.restart {
                                     RestartPolicy::Never => break,
@@ -146,9 +133,7 @@ async fn supervisor_loop(config: ProgramConfig, mut shutdown_rx: broadcast::Rece
                             }
                             Err(e) => {
                                 error!("Failed to wait on program '{}': {}", config.name, e);
-                                if config.name == "Docker Compose" {
-                                    VmStatus::Crashed.publish();
-                                }
+                                let _ = event_tx.send(ProcessEvent::Crashed(config.name.clone())).await;
                                 sleep(Duration::from_secs(1)).await;
                             }
                         }
@@ -163,10 +148,9 @@ async fn supervisor_loop(config: ProgramConfig, mut shutdown_rx: broadcast::Rece
             }
             Err(e) => {
                 error!("Failed to spawn '{}': {}", config.name, e);
-
-                if config.name == "Docker Compose" {
-                    VmStatus::Crashed.publish();
-                }
+                let _ = event_tx
+                    .send(ProcessEvent::Crashed(config.name.clone()))
+                    .await;
 
                 match config.restart {
                     RestartPolicy::Never => break,

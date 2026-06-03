@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-#members = ["attestation", "common", "kms", "setup", "supervisor"]
-members = ["common", "setup", "supervisor"]
+#members = ["attestation", "kms", "setup", "supervisor"]
+members = ["core", "infra", "setup", "supervisor"]
 
 [workspace.dependencies]
 anyhow = "1.0.100"
@@ -26,8 +26,9 @@ base64 = "0.22.1"
 reqwest = { version = "0.13.1", default-features = false, features = ["native-tls", "json", "http2", "blocking", "query", "form"] }
 tempfile = "3.24.0"
 
-svm-common = { path = "./common" }
 svm-setup = { path = "./setup" }
+svm-core = { path = "./core" }
+svm-infra = { path = "./infra" }
 #svm-kms = { path = "./kms" }
 #svm-attestation = { path = "./attestation" }
 

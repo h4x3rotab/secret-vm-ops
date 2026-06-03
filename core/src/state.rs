@@ -1,7 +1,6 @@
-use std::fs;
-use tracing::error;
+use crate::error::StateError;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VmStatus {
     Initializing, // Setup runner is active
     InitFailed,   // A setup task failed
@@ -22,10 +21,13 @@ impl VmStatus {
             VmStatus::Exited => "exited",
         }
     }
+}
 
-    pub fn publish(&self) {
-        if let Err(e) = fs::write("/var/run/svm_status", self.as_str()) {
-            error!("Failed to write VM status: {}", e);
-        }
-    }
+pub trait StatusPublisher {
+    fn publish(&self, status: VmStatus) -> Result<(), StateError>;
+}
+
+pub trait TaskStateStore {
+    fn mark_completed(&self, task_name: &str) -> Result<(), StateError>;
+    fn is_completed(&self, task_name: &str) -> Result<bool, StateError>;
 }

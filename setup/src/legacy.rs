@@ -1,25 +1,45 @@
 use super::SetupTask;
-use std::path::Path;
-use svm_common::{SvmResult, run_cmd_traced};
+use crate::error::SetupResult;
+use std::sync::Arc;
+use svm_core::infra::CommandRunner;
+use svm_core::state::TaskStateStore;
 use tracing::info;
 
-pub struct LegacyStartSetup;
+const LEGACY_VM_STARTUP_STATE_NAME: &str = "legacy_vm_start";
+
+pub struct LegacyStartSetup {
+    state_store: Arc<dyn TaskStateStore>,
+    runner: Arc<dyn CommandRunner>,
+}
+
+impl LegacyStartSetup {
+    pub fn new(runner: Arc<dyn CommandRunner>, state_store: Arc<dyn TaskStateStore>) -> Self {
+        Self {
+            runner,
+            state_store,
+        }
+    }
+}
 
 impl SetupTask for LegacyStartSetup {
     fn name(&self) -> &str {
         "Legacy VM Start Script"
     }
 
-    fn is_met(&self) -> SvmResult<bool> {
-        Ok(Path::new("/var/run/svm_legacy_start.done").exists())
+    fn is_met(&self) -> SetupResult<bool> {
+        Ok(self
+            .state_store
+            .is_completed(LEGACY_VM_STARTUP_STATE_NAME)?)
     }
 
-    fn run(&self) -> SvmResult<()> {
-        info!("Executing /usr/bin/secret-vm-start.sh...");
+    fn run(&self) -> SetupResult<()> {
+        info!("Executing SecretVM startup script...");
 
-        run_cmd_traced("bash", &["/usr/bin/secret-vm-start.sh"])?;
+        self.runner.run("bash", &["/usr/bin/secret-vm-start.sh"])?;
 
-        std::fs::write("/var/run/svm_legacy_start.done", b"")?;
+        self.state_store
+            .mark_completed(LEGACY_VM_STARTUP_STATE_NAME)?;
+
         Ok(())
     }
 }

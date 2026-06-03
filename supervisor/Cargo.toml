@@ -4,8 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-svm-common.workspace = true
+svm-core.workspace = true
 svm-setup.workspace = true
+svm-infra.workspace = true
 #svm-kms.workspace = true
 tokio.workspace = true
 anyhow.workspace = true

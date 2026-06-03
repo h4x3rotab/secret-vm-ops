@@ -1,6 +1,7 @@
-use svm_common::SvmResult;
-use tracing::info;
+use crate::error::SetupResult;
+use tracing::{error, info};
 
+pub mod error;
 // pub mod cert;
 // pub mod docker;
 // pub mod fs;
@@ -14,15 +15,15 @@ pub trait SetupTask {
     fn name(&self) -> &str;
 
     /// Checks if the desired state is already achieved
-    fn is_met(&self) -> SvmResult<bool> {
+    fn is_met(&self) -> SetupResult<bool> {
         Ok(false)
     }
 
     /// Applies the state change
-    fn run(&self) -> SvmResult<()>;
+    fn run(&self) -> SetupResult<()>;
 
     /// Optional: reverses the state change on failure
-    fn rollback(&self) -> SvmResult<()> {
+    fn rollback(&self) -> SetupResult<()> {
         Ok(())
     }
 }
@@ -40,7 +41,7 @@ impl SetupRunner {
         self.tasks.push(task);
     }
 
-    pub fn run_all(&self) -> SvmResult<()> {
+    pub fn run_all(&self) -> SetupResult<()> {
         info!("Starting system setup...");
         let mut completed_tasks = Vec::new();
 
@@ -56,10 +57,10 @@ impl SetupRunner {
                 Ok(false) => {
                     info!("Running task: {}", task.name());
                     if let Err(e) = task.run() {
-                        tracing::error!("Task '{}' failed: {}", task.name(), e);
+                        error!("Task '{}' failed: {}", task.name(), e);
                         for completed_task in completed_tasks.iter().rev() {
                             if let Err(rollback_err) = completed_task.rollback() {
-                                tracing::error!(
+                                error!(
                                     "Rollback failed for task {}: {}",
                                     completed_task.name(),
                                     rollback_err

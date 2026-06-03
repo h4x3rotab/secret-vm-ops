@@ -1,0 +1,9 @@
+[package]
+name = "svm-infra"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+svm-core.workspace = true
+tracing.workspace = true
+getrandom.workspace = true
