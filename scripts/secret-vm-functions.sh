@@ -813,8 +813,24 @@ schedule_certs_renewal() {
     rm "$temp_crontab"
 }
 
+ensure_app_certificate() {
+    if [ "${GENERATE_APP_CERT}" != "true" ]; then
+        return 0
+    fi
+    if [ ! -e "$APP_CERT_PATH" ]; then
+        generate_cert $APP_CERT_NAME "http" $APP_CERT_DIR $DOMAIN_NAME
+    fi
+}
+
+app_certificate_needs_renewal() {
+    [ "${GENERATE_APP_CERT}" == "true" ] || return 1
+    [ ! -e "$APP_CERT_PATH" ] && return 0
+    (( $(date +%s -d "$(openssl x509 -in $APP_CERT_PATH -enddate -noout -dateopt iso_8601 | cut -d '=' -f 2 | tr -d 'Z')") - $(date +%s) <= 604800 ))
+}
+
 finalize() {
     echo "Finalizing..."
+    local attestation_cert_path="$1"
 
     # start signing server
     signing-server -port 49153 &
@@ -824,14 +840,21 @@ finalize() {
     schedule_certs_renewal
     echo "Scheduling certs renewal: Done"
 
-    generate_attestation $1
+    if [ "${GENERATE_APP_CERT}" == "true" ]; then
+        if ! ensure_app_certificate; then
+            return 1
+        fi
+        attestation_cert_path="$APP_CERT_PATH"
+    fi
+    generate_attestation $attestation_cert_path
 
-    echo "Switching REST server to HTTPS..."
-    # make secret-vm-attest-rest run https
+    echo "Restarting loopback attestation REST server..."
     mkdir -p /run/systemd/system/secret-vm-attest-rest.service.d/
     cat <<EOF > /run/systemd/system/secret-vm-attest-rest.service.d/env.conf
 [Service]
-Environment="SECRETVM_SECURE=true"
+Environment="SECRETVM_REST_SERVER_IP=127.0.0.1"
+Environment="SECRETVM_SECURE=false"
+Environment="SECRETVM_ENDPOINTS_MASK=01000"
 EnvironmentFile=-$SECRET_FS_MOUNT_POINT/ita.env
 EOF
 
@@ -841,7 +864,7 @@ EOF
     fi
     systemctl daemon-reload
     systemctl restart secret-vm-attest-rest
-    echo "Switching REST server to HTTPS: Done."
+    echo "Restarting loopback attestation REST server: Done."
 
     if [ "${AUTOMATA_ENDPOINT}" != "" -a "${AUTOMATA_API_KEY}" != "" ]; then
         echo "Registering quote in automata..."
@@ -911,12 +934,6 @@ EOF
 
     setup_fluentbit
 
-    if [ "${GENERATE_APP_CERT}" == "true" ]; then
-        if [ ! -e $APP_CERT_PATH ]; then
-            generate_cert $APP_CERT_NAME "http" $APP_CERT_DIR $DOMAIN_NAME
-        fi
-    fi
-
     if [ "${DEBUG,,}" = "true" ]; then
         echo "Setting up ssh public key"
         if [ ! -e "$SSH_PUBLIC_KEY" ]; then
@@ -942,6 +959,8 @@ rollback() {
 
 renew_certificates() {
     echo "Renewing certificates..."
+    local attestation_cert_path="$CERT_PATH"
+
     cd $CERT_DIR
     mkdir -p old
     mv secret_vm_* old/
@@ -988,9 +1007,17 @@ renew_certificates() {
         echo "Using fallback certificate for $domain"
     fi
 
+    if [ "${GENERATE_APP_CERT}" == "true" ]; then
+        if app_certificate_needs_renewal && ! generate_cert $APP_CERT_NAME "cname" $APP_CERT_DIR $DOMAIN_NAME; then
+            rollback
+            exit 1
+        fi
+        attestation_cert_path="$APP_CERT_PATH"
+    fi
+
     rm -rf $CERT_DIR/old
 
-    generate_attestation $CERT_PATH
+    generate_attestation $attestation_cert_path
     echo "Renewing certificates: Done"
 }
 
